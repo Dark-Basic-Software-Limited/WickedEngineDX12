@@ -59,6 +59,26 @@ namespace wi::scene
 	extern std::atomic<uint32_t> gg_occlusion_pops;
 	extern std::atomic<uint32_t> gg_occlusion_culls;
 	extern bool gg_occlusion_instrument;   // counters above run only once the harness has asked for them
+	// GGMAX BR-0056: Occlusion Second Chance. The late query result (above) leaves an object uncovered by a
+	// sideways move culled for a frame or more, and no margin can lead a NEAR occluder's edge. With this on,
+	// every object culled by occlusion that has a query this frame is drawn again, PREDICATED on that query
+	// (taken against this frame's depth pre-pass): first into the pre-pass (depth + primitive ID, so the
+	// DEPTHREADEQUAL main pass, SSAO and velocity see it), then into the main pass. The GPU skips it when the
+	// query found no visible pixel. Only on the merged prepass+occlusion list (gg_render_merge_lists, default).
+	extern bool gg_occlusion_second_chance;
+	// GGMAX BR-0056: No-Occlusion Radius (world units, 0 = off). An object whose bounding box comes within this
+	// distance of the camera is never occlusion culled (and asks for no query).
+	extern float gg_occlusion_near_radius;
+	// GGMAX BR-0056 instruments: objects queued for a second-chance draw (per pass, CPU side), objects kept by
+	// the near radius - counted only while gg_occlusion_instrument is on. gg_occlusion_force_all = test only:
+	// every object that takes an occlusion query reads occluded (the positive control - with Second Chance the frame
+	// must still be complete; set in the visibility job, wiRenderer.cpp).
+	extern std::atomic<uint32_t> gg_occlusion_second_chance_draws;
+	extern std::atomic<uint32_t> gg_occlusion_near_kept;
+	extern bool gg_occlusion_force_all;
+	// GGMAX BR-0056 test only: second-chance draws predicated the WRONG way round (drawn when the query found nothing) -
+	// proves the GPU honours each object's predicate (a visible object must then vanish).
+	extern bool gg_occlusion_sc_invert_test;
 	extern std::atomic<uint32_t> gg_anim_reduction_scale;   // 0 or 1 = off, else 2..100
 	// Per-armature update decision for the current frame, indexed by armature index. Filled by
 	// RunAnimationUpdateSystem, read by the skinning dispatch. Empty = Reduction Scale is off.

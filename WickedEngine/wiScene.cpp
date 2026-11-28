@@ -154,6 +154,12 @@ namespace wi::scene
 	std::atomic<uint32_t> gg_occlusion_pops{ 0 };      // GGMAX BR-0046 instrument
 	std::atomic<uint32_t> gg_occlusion_culls{ 0 };     // GGMAX BR-0046 instrument
 	bool gg_occlusion_instrument = false;              // GGMAX BR-0046: set by the harness (OCCLUSION_POPS)
+	bool gg_occlusion_second_chance = false;           // GGMAX BR-0056, see wiScene.h (the game pushes the per-level value)
+	float gg_occlusion_near_radius = 0.0f;             // GGMAX BR-0056, see wiScene.h
+	std::atomic<uint32_t> gg_occlusion_second_chance_draws{ 0 }; // GGMAX BR-0056 instrument
+	std::atomic<uint32_t> gg_occlusion_near_kept{ 0 };           // GGMAX BR-0056 instrument
+	bool gg_occlusion_force_all = false;               // GGMAX BR-0056: harness positive control only
+	bool gg_occlusion_sc_invert_test = false;          // GGMAX BR-0056: harness predicate control only
 
 	void Scene::Update(float dt)
 	{

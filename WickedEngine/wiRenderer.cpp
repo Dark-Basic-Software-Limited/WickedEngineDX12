@@ -5135,13 +5135,16 @@ void RenderMeshes(
 
 			// GGMAX 1.67: HUD poly counter — main camera color pass only, counted once per
 			// subset (a doublesided-transparent backside re-draw is not counted twice).
-			if (renderPass == RENDERPASS_MAIN && (flags & DRAWSCENE_MAINCAMERA))
+			// GGMAX BR-0056: not the second-chance draws - the CPU cannot know which ones the GPU skips (most of them), and
+			// counting them would make POLYS read like occlusion culling had stopped. A rescued object counts from the
+			// frame its late result marks it visible.
+			if (renderPass == RENDERPASS_MAIN && (flags & DRAWSCENE_MAINCAMERA) && !(flags & DRAWSCENE_GG_SECOND_CHANCE))
 			{
 				gg_polycount_accum.fetch_add(uint64_t(subset.indexCount / 3u) * instancedBatch.instanceCount, std::memory_order_relaxed);
 			}
 			// GGMAX 3.159 (BR-0009 FPS hunt): terrain chunk triangles per render pass (main camera / other) - POLYS sees
 			// only the main colour pass, but the prepass, reflections and shadows draw chunks too. Running totals.
-			if (instancedBatch.gg_terrain && renderPass < RENDERPASS_COUNT)
+			if (instancedBatch.gg_terrain && renderPass < RENDERPASS_COUNT && !(flags & DRAWSCENE_GG_SECOND_CHANCE)) // BR-0056: as POLYS
 			{
 				gg_dbg_terrain_tris[renderPass][(flags & DRAWSCENE_MAINCAMERA) ? 0 : 1].fetch_add(uint64_t(subset.indexCount / 3u) * instancedBatch.instanceCount * ((pso_backside != nullptr && pso_backside->IsValid()) ? 2u : 1u), std::memory_order_relaxed);
 			}
@@ -5177,6 +5180,7 @@ void RenderMeshes(
 	// The following loop is writing the instancing batches to a GPUBuffer:
 	//	RenderQueue is sorted based on mesh index, so when a new mesh or stencil request is encountered, we need to flush the batch
 	uint32_t instanceCount = 0;
+	const bool gg_predicate_each = (flags & DRAWSCENE_GG_SECOND_CHANCE) != 0; // GGMAX BR-0056 (DrawScene checked it may run)
 	for (const RenderBatch& batch : renderQueue.batches) // Do not break out of this loop!
 	{
 		const uint32_t meshIndex = batch.GetMeshIndex();
@@ -5239,6 +5243,24 @@ void RenderMeshes(
 
 			instancedBatch.instanceCount++; // next instance in current InstancedBatch
 			instanceCount++;
+		}
+
+		if (gg_predicate_each)
+		{
+			// GGMAX BR-0056: second chance - one draw per object, skipped by the GPU when this frame's occlusion query
+			// for it found no visible pixel (the queue holds only objects with a query this frame - DrawScene).
+			if (instancedBatch.instanceCount > 0)
+			{
+				const int gg_q = vis.scene->occlusion_results_objects[instanceIndex].occlusionQueries[vis.scene->queryheap_idx];
+				if (gg_q >= 0)
+				{
+					device->PredicationBegin(&vis.scene->queryPredicationBuffer, (uint64_t)gg_q * sizeof(uint64_t),
+						wi::scene::gg_occlusion_sc_invert_test ? PredicationOp::NOT_EQUAL_ZERO : PredicationOp::EQUAL_ZERO, cmd); // invert = harness control only
+					batch_flush();
+					device->PredicationEnd(cmd);
+				}
+			}
+			instancedBatch = {}; // meshIndex ~0u: the next object starts its own batch
 		}
 
 	}
@@ -5523,6 +5545,32 @@ void UpdateVisibility(Visibility& vis)
 				object.gg_last_visible_frame = gg_vis_frame_stamp; // GGMAX 1.35
 				Scene::OcclusionResult& occlusion_result = vis.scene->occlusion_results_objects[args.jobIndex];
 				bool occluded = false;
+				// GGMAX BR-0056: No-Occlusion Radius - a box within this distance of the camera is never occlusion
+				// culled and takes no query (the opt-out path below), so a near occluder's edge cannot hide it.
+				bool gg_near_keep = false;
+				if ((vis.flags & Visibility::ALLOW_OCCLUSION_CULLING) && wi::scene::gg_occlusion_near_radius > 0)
+				{
+					const XMFLOAT3& e = vis.camera->Eye;
+					const float ex = std::max({ aabb._min.x - e.x, e.x - aabb._max.x, 0.0f });
+					const float ey = std::max({ aabb._min.y - e.y, e.y - aabb._max.y, 0.0f });
+					const float ez = std::max({ aabb._min.z - e.z, e.z - aabb._max.z, 0.0f });
+					const float r = wi::scene::gg_occlusion_near_radius;
+					if (ex * ex + ey * ey + ez * ez < r * r)
+					{
+						gg_near_keep = true;
+						occlusion_result.occlusionHistory |= 1; // visible this frame (IsOccluded below and in DrawScene)
+						if (wi::scene::gg_occlusion_instrument)
+						{
+							wi::scene::gg_occlusion_near_kept.fetch_add(1, std::memory_order_relaxed);
+						}
+					}
+				}
+				if (wi::scene::gg_occlusion_force_all && (vis.flags & Visibility::ALLOW_OCCLUSION_CULLING) && !gg_near_keep
+					&& !object.IsOcclusionQueryDisabled() && object.IsRenderable() && !aabb.intersects(vis.camera->Eye))
+				{
+					// GGMAX BR-0056 harness positive control only: every object that takes an occlusion query reads occluded
+					occlusion_result.occlusionHistory = 0;
+				}
 				if (vis.flags & Visibility::ALLOW_OCCLUSION_CULLING)
 				{
 					occluded = occlusion_result.IsOccluded();
@@ -5564,7 +5612,7 @@ void UpdateVisibility(Visibility& vis)
 
 				if (vis.flags & Visibility::ALLOW_OCCLUSION_CULLING)
 				{
-					if (object.IsOcclusionQueryDisabled())
+					if (object.IsOcclusionQueryDisabled() || gg_near_keep) // GGMAX BR-0056: near radius = opted out this frame
 					{
 						// GGMAX: object opted out of occlusion queries — keep it visible every
 						// frame (history shifts left each frame; without this it would decay
@@ -8784,6 +8832,20 @@ void OcclusionCulling_Render(const CameraComponent& camera, const Visibility& vi
 
 	wi::profiler::EndRange(range); // Occlusion Culling Render
 }
+bool GG_OcclusionSecondChanceActive(const Visibility& vis)
+{
+	// GGMAX BR-0056: see DRAWSCENE_GG_SECOND_CHANCE. Every condition OcclusionCulling_Render/Resolve test before they
+	// write the queries and the predication buffer, plus the setting and predication support.
+	return wi::scene::gg_occlusion_second_chance
+		&& GetOcclusionCullingEnabled()
+		&& (vis.flags & Visibility::ALLOW_OCCLUSION_CULLING)
+		&& !GetFreezeCullingCameraEnabled()
+		&& vis.scene != nullptr
+		&& vis.scene->queryHeap.IsValid()
+		&& vis.scene->queryPredicationBuffer.IsValid()
+		&& !vis.visibleObjects.empty()
+		&& device->CheckCapability(GraphicsDeviceCapability::PREDICATION);
+}
 void OcclusionCulling_Resolve(const Visibility& vis, CommandList cmd)
 {
 	if (!GetOcclusionCullingEnabled() || GetFreezeCullingCameraEnabled() || !vis.scene->queryHeap.IsValid())
@@ -8798,6 +8860,13 @@ void OcclusionCulling_Resolve(const Visibility& vis, CommandList cmd)
 	int query_write = vis.scene->queryheap_idx;
 	const GPUQueryHeap& queryHeap = vis.scene->queryHeap;
 	uint32_t queryCount = vis.scene->queryAllocator.load();
+	if (queryCount == 0)
+	{
+		// GGMAX BR-0056 review: nothing was queried (now reachable when the No-Occlusion Radius covers every visible
+		// object and there is no light or ocean query) - a zero-size resolve plus a COPY_DST->PREDICATION barrier on a
+		// buffer that decayed to COMMON would be invalid. Nothing reads the buffers: no object or light has a query.
+		return;
+	}
 
 	// Resolve into readback buffer:
 	device->QueryResolve(
@@ -10459,12 +10528,19 @@ void DrawScene(
 	uint32_t flags
 )
 {
+	// GGMAX BR-0056: a second-chance call draws only occlusion-culled meshes (predicated) - nothing else, and
+	// nothing at all when the pass cannot run (see GG_OcclusionSecondChanceActive).
+	const bool gg_second_chance = (flags & DRAWSCENE_GG_SECOND_CHANCE) != 0;
+	if (gg_second_chance && (!(flags & DRAWSCENE_OCCLUSIONCULLING) || !GG_OcclusionSecondChanceActive(vis)))
+	{
+		return;
+	}
 	const bool opaque = flags & DRAWSCENE_OPAQUE;
 	const bool transparent = flags & DRAWSCENE_TRANSPARENT;
-	const bool hairparticle = flags & DRAWSCENE_HAIRPARTICLE;
-	const bool impostor = flags & DRAWSCENE_IMPOSTOR;
+	const bool hairparticle = !gg_second_chance && (flags & DRAWSCENE_HAIRPARTICLE);
+	const bool impostor = !gg_second_chance && (flags & DRAWSCENE_IMPOSTOR);
 	const bool occlusion = (flags & DRAWSCENE_OCCLUSIONCULLING) && (vis.flags & Visibility::ALLOW_OCCLUSION_CULLING) && GetOcclusionCullingEnabled();
-	const bool ocean = flags & DRAWSCENE_OCEAN;
+	const bool ocean = !gg_second_chance && (flags & DRAWSCENE_OCEAN);
 	const bool skip_planar_reflection_objects = flags & DRAWSCENE_SKIP_PLANAR_REFLECTION_OBJECTS;
 	const bool foreground = flags & DRAWSCENE_FOREGROUND_ONLY;
 	const bool maincamera = flags & DRAWSCENE_MAINCAMERA;
@@ -10516,7 +10592,15 @@ void DrawScene(
 				&& (renderPass < RENDERPASS_COUNT);
 			if (ggQ) gg_dbg_watch_q[renderPass][GG_Q_SEEN].fetch_add(1, std::memory_order_relaxed);
 
-			if (occlusion && vis.scene->occlusion_results_objects[instanceIndex].IsOccluded())
+			if (gg_second_chance)
+			{
+				// GGMAX BR-0056: the inverse - keep only what the regular call skipped as occluded, and only when this
+				// frame issued it a query (RenderMeshes predicates its draw on that query's result).
+				const Scene::OcclusionResult& gg_occ = vis.scene->occlusion_results_objects[instanceIndex];
+				if (!gg_occ.IsOccluded() || gg_occ.occlusionQueries[vis.scene->queryheap_idx] < 0)
+					continue;
+			}
+			else if (occlusion && vis.scene->occlusion_results_objects[instanceIndex].IsOccluded())
 			{
 				if (ggQ) gg_dbg_watch_q[renderPass][GG_Q_OCCLUDED].fetch_add(1, std::memory_order_relaxed);
 				continue;
@@ -10583,6 +10667,10 @@ void DrawScene(
 					gg_lod_override = (uint8_t)std::min<uint32_t>(gg_lc - 1, uint32_t(object.lod) + uint32_t(gg_terrain_reflection_lod_offset));
 			}
 			renderQueue.add(object.mesh_index, instanceIndex, distance, object.sort_bits, 0xFF, gg_lod_override);
+		}
+		if (gg_second_chance && wi::scene::gg_occlusion_instrument)
+		{
+			wi::scene::gg_occlusion_second_chance_draws.fetch_add((uint32_t)renderQueue.size(), std::memory_order_relaxed); // GGMAX BR-0056 instrument
 		}
 		if (!renderQueue.empty())
 		{

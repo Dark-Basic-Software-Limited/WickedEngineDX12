@@ -9846,7 +9846,11 @@ void DrawShadowmaps(
 			}
 			break;
 			case LightComponent::POINT:
-				ggClearRect(r.x, r.y, r.w * 6, r.h);
+				// GGMAX (Lee 2026-12-04): one clear per cube face instead of one across the six-face strip - the
+				// same split as the DX11 build's NVIDIA workaround (one ClearDepthStencilView per slice of a
+				// six-slice cube view left stale depth on recent NVIDIA drivers). Same texels, six draws.
+				for (int ggFace = 0; ggFace < 6; ++ggFace)
+					ggClearRect(r.x + ggFace * r.w, r.y, r.w, r.h);
 				break;
 			default:
 				ggClearRect(r.x, r.y, r.w, r.h);
@@ -12582,6 +12586,13 @@ void RefreshEnvProbes(const Visibility& vis, CommandList cmd)
 			uint32_t raw;
 		};
 		static wi::unordered_map<uint32_t, Texture> render_textures;
+		// GGMAX (Lee 2026-12-04): one DSV per cube face of each capture depth buffer, so the six faces are cleared
+		// one slice at a time. The DX11 build found recent NVIDIA drivers leave stale depth in some slices when ONE
+		// ClearDepthStencilView covers a six-slice TEXTURE2DARRAY view (its point-light cube shadows); this capture
+		// buffer is the only six-slice depth view the DX12 build clears. -1 = not made (the old whole clear is used).
+		struct GGEnvDepthSlices { int dsv[6] = { -1, -1, -1, -1, -1, -1 }; };
+		static wi::unordered_map<uint32_t, GGEnvDepthSlices> gg_env_depth_slices;
+		GGEnvDepthSlices ggEnvDepthSlices;
 		static std::mutex locker;
 		{
 			const uint32_t required_sample_count = probe.GetSampleCount();
@@ -12628,6 +12639,10 @@ void RefreshEnvProbes(const Visibility& vis, CommandList cmd)
 				device->CreateTexture(&desc, nullptr, &envrenderingDepthBuffer);
 				device->SetName(&envrenderingDepthBuffer, "envrenderingDepthBuffer");
 				render_textures[id_depth.raw] = envrenderingDepthBuffer;
+				GGEnvDepthSlices slices;
+				for (uint32_t face = 0; face < 6 && face < desc.array_size; ++face)
+					slices.dsv[face] = device->CreateSubresource(&envrenderingDepthBuffer, SubresourceType::DSV, face, 1, 0, 1);
+				gg_env_depth_slices[id_depth.raw] = slices;
 
 				std::string info;
 				info += "Created envprobe depth buffer for request";
@@ -12639,6 +12654,8 @@ void RefreshEnvProbes(const Visibility& vis, CommandList cmd)
 				info += "\n\tMemory = " + wi::helper::GetMemorySizeText(ComputeTextureMemorySizeInBytes(desc)) + "\n";
 				wi::backlog::post(info);
 			}
+
+			ggEnvDepthSlices = gg_env_depth_slices[id_depth.raw]; // copied under the lock
 
 			if (!envrenderingColorBuffer.IsValid())
 			{
@@ -12740,6 +12757,36 @@ void RefreshEnvProbes(const Visibility& vis, CommandList cmd)
 			}
 		}
 
+		// GGMAX (Lee 2026-12-04): clear the capture depth one cube face at a time (see gg_env_depth_slices), then
+		// LOAD it in the capture pass. Each pass's barriers cover only its own slice (subresource), so every slice
+		// ends in DEPTHSTENCIL and the capture pass starts from there. Any slice view missing: the old single clear.
+		bool ggSliceCleared = envrenderingDepthBuffer.desc.array_size == 6;
+		for (int face = 0; face < 6 && ggSliceCleared; ++face)
+			ggSliceCleared = ggEnvDepthSlices.dsv[face] >= 0;
+		if (ggSliceCleared)
+		{
+			device->EventBegin("EnvProbe depth per-face clear", cmd);
+			for (int face = 0; face < 6; ++face)
+			{
+				const RenderPassImage rp_clear[] = {
+					RenderPassImage::DepthStencil(
+						&envrenderingDepthBuffer,
+						RenderPassImage::LoadOp::CLEAR,
+						RenderPassImage::StoreOp::STORE,
+						ResourceState::SHADER_RESOURCE,
+						ResourceState::DEPTHSTENCIL,
+						ResourceState::DEPTHSTENCIL,
+						ggEnvDepthSlices.dsv[face]
+					),
+				};
+				device->RenderPassBegin(rp_clear, arraysize(rp_clear), cmd);
+				device->RenderPassEnd(cmd);
+			}
+			device->EventEnd(cmd);
+		}
+		const RenderPassImage::LoadOp ggDepthLoad = ggSliceCleared ? RenderPassImage::LoadOp::LOAD : RenderPassImage::LoadOp::CLEAR;
+		const ResourceState ggDepthBefore = ggSliceCleared ? ResourceState::DEPTHSTENCIL : ResourceState::SHADER_RESOURCE;
+
 		if (probe.IsMSAA())
 		{
 			const RenderPassImage rp[] = {
@@ -12758,9 +12805,9 @@ void RefreshEnvProbes(const Visibility& vis, CommandList cmd)
 				),
 				RenderPassImage::DepthStencil(
 					&envrenderingDepthBuffer,
-					RenderPassImage::LoadOp::CLEAR,
+					ggDepthLoad,
 					RenderPassImage::StoreOp::STORE,
-					ResourceState::SHADER_RESOURCE,
+					ggDepthBefore,
 					ResourceState::DEPTHSTENCIL,
 					ResourceState::SHADER_RESOURCE
 				),
@@ -12772,9 +12819,9 @@ void RefreshEnvProbes(const Visibility& vis, CommandList cmd)
 			const RenderPassImage rp[] = {
 				RenderPassImage::DepthStencil(
 					&envrenderingDepthBuffer,
-					RenderPassImage::LoadOp::CLEAR,
+					ggDepthLoad,
 					RenderPassImage::StoreOp::STORE,
-					ResourceState::SHADER_RESOURCE,
+					ggDepthBefore,
 					ResourceState::DEPTHSTENCIL,
 					ResourceState::SHADER_RESOURCE
 				),

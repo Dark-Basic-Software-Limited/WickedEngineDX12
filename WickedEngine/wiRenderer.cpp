@@ -300,6 +300,15 @@ bool gg_weapon_forcedepth = true;
 // Revert with setup.ini `weaponshadow=0`, or live with the harness `SET_WEAPONSHADOW 0`.
 bool gg_weapon_shadow = true;
 
+// GGMAX BR-0061: DX11 parity for the Lua SetWeaponArmsVisible(1,...) — the game mirrors its bHideWeapons
+// here. DX11 RenderMeshes skipped every SHADERTYPE_WEAPON subset while it was set (DX11 wiRenderer.cpp
+// ~3682), in every pass. DX11 tagged that set in SetMeshDisableDepth, where DX12 sets GG_FORCEDEPTH, so this
+// is the same DisableObjectZDepth set (weapon, arms, HUD layers) - except that DX12 clears the flag again on
+// SetMeshTransparent / depth re-enable, which DX11 did not. Needs the default setup.ini weaponforcedepth=1
+// (=0 tags nothing, as for gg_weapon_shadow). Vehicle scripts (spacecraft.lua, aircraft.lua) use it to keep
+// the weapon firing while the first-person weapon/arms are not drawn.
+bool gg_hide_weapons = false;
+
 // GGMAX 2.10: punctual lights use the DX11 product falloff (OPTION_BIT_GG_DX11_LIGHT_FALLOFF).
 // The DX11 product shaded every point/spot light as energy * (1 - d2/r2)^2 — no inverse-square
 // term — with a constant energy of 30 set once at light creation (DX11 wickedcalls.cpp:6655);
@@ -4692,6 +4701,10 @@ void RenderMeshes(
 			const MaterialComponent& material = vis.scene->materials[subset.materialIndex];
 
 			if (skip_planareflection_objects && material.HasPlanarReflection())
+				continue;
+
+			// GGMAX BR-0061: Lua SetWeaponArmsVisible(1,...) hides the first-person weapon set (DX11 parity).
+			if (gg_hide_weapons && material.IsForceDepth())
 				continue;
 
 			bool subsetRenderable = filterMask & material.GetFilterMask();

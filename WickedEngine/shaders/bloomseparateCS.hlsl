@@ -34,5 +34,8 @@ void main(uint3 DTid : SV_DispatchThreadID)
 	color = min(color, 30); // clamp upper limit: avoid incredibly large values to overly dominate bloom (high speculars were causing problems) - GG: was 10; 30 (BR-0024) so the per-sample DX11 cap above is not undone; still applied after exposure (DX11 applied exposure later, in the tonemap)
 	color = max(color - bloom.threshold, 0);
 
+	// the strength: the blur and the tonemap's taps are linear, so this scales what the tonemap adds
+	color *= bloom.strength;
+
 	bindless_rwtextures[descriptor_index(bloom.texture_output)][DTid.xy] = float4(color, 1);
 }

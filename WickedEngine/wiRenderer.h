@@ -90,9 +90,12 @@ namespace wi::renderer
 	// GGMAX 2.09: first-person weapon depth carve (DX11 BLENDMODE_FORCEDEPTH). Same selection-time
 	// nature as the flag above — live-toggleable via the harness SET_WEAPONDEPTH, no reload.
 	extern bool gg_weapon_forcedepth;
-	// GGMAX BR-0061: true = skip GG_FORCEDEPTH (first-person weapon) subsets in every pass - the game mirrors
-	// its bHideWeapons (Lua SetWeaponArmsVisible) here, as DX11 skipped SHADERTYPE_WEAPON.
+	// GGMAX BR-0061: true = skip the first-person weapon set in every pass - the game mirrors its bHideWeapons
+	// (Lua SetWeaponArmsVisible) here, as DX11 skipped SHADERTYPE_WEAPON.
+	// BR-0061b: the set is GG_WEAPONSHADER (== DX11 shaderType WEAPON), not GG_FORCEDEPTH; see wiRenderer.cpp.
 	extern bool gg_hide_weapons;
+	// GGMAX BR-0061b: subsets skipped by gg_hide_weapons, cumulative (harness SET_WEAPONDEPTH readout).
+	extern std::atomic<uint64_t> gg_dbg_hideweapon_skips;
 	// GGMAX 2.10: DX11 product light falloff for punctual lights (energy*(1-d2/r2)^2, no 1/d2);
 	// game passes intensity in DX11 energy units (30) when this is on. setup.ini `lightfalloff=0`.
 	extern bool gg_dx11_light_falloff;

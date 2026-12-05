@@ -146,7 +146,11 @@ namespace wi::scene
 			// editor grid plane, exactly as FORCEDEPTH did on DX11.
 			// GGMAX-added bits live in the RESERVED 24-31 range, never the next sequential slot:
 			// upstream grows this enum by append and would silently collide (see engine 2.02).
-			GG_FORCEDEPTH = 1 << 24
+			GG_FORCEDEPTH = 1 << 24,
+			// GGMAX BR-0061b: == DX11 shaderType SHADERTYPE_WEAPON (the gg_hide_weapons set). Set by every
+			// WickedCall_SetMeshDisableDepth(true) whatever weaponforcedepth is; cleared ONLY where DX11 game code
+			// overwrote shaderType, never by transparency or depth re-enable. Read by RenderMeshes. Keep reserved.
+			GG_WEAPONSHADER = 1 << 25
 		};
 		uint32_t _flags = CAST_SHADOW;
 
@@ -303,6 +307,7 @@ namespace wi::scene
 		constexpr bool IsCastingShadow() const { return _flags & CAST_SHADOW; }
 		constexpr bool IsAlphaTestEnabled() const { return alphaRef <= 1.0f - 1.0f / 256.0f; }
 		constexpr bool IsForceDepth() const { return _flags & GG_FORCEDEPTH; } // GGMAX 2.09
+		constexpr bool IsWeaponShader() const { return _flags & GG_WEAPONSHADER; } // GGMAX BR-0061b
 		constexpr bool IsUsingVertexColors() const { return _flags & USE_VERTEXCOLORS; }
 		constexpr bool IsUsingWind() const { return _flags & USE_WIND; }
 		constexpr bool IsReceiveShadow() const { return (_flags & DISABLE_RECEIVE_SHADOW) == 0; }
@@ -345,6 +350,8 @@ namespace wi::scene
 		// GGMAX 2.09: rides the existing _flags serialization, so it survives Entity_Duplicate's
 		// serialize round-trip (see the "unserialized field silently defaults in every clone" rule).
 		constexpr void SetForceDepth(bool value) { SetDirty(); if (value) { _flags |= GG_FORCEDEPTH; } else { _flags &= ~GG_FORCEDEPTH; } }
+		// GGMAX BR-0061b: rides _flags serialization like GG_FORCEDEPTH. Pair every DX11-mirrored shaderType write with SetWeaponShader(false).
+		constexpr void SetWeaponShader(bool value) { SetDirty(); if (value) { _flags |= GG_WEAPONSHADER; } else { _flags &= ~GG_WEAPONSHADER; } }
 		constexpr void SetUseVertexColors(bool value) { SetDirty(); if (value) { _flags |= USE_VERTEXCOLORS; } else { _flags &= ~USE_VERTEXCOLORS; } }
 		constexpr void SetUseWind(bool value) { SetDirty(); if (value) { _flags |= USE_WIND; } else { _flags &= ~USE_WIND; } }
 		constexpr void SetUseSpecularGlossinessWorkflow(bool value) { SetDirty(); if (value) { _flags |= SPECULAR_GLOSSINESS_WORKFLOW; } else { _flags &= ~SPECULAR_GLOSSINESS_WORKFLOW; } }

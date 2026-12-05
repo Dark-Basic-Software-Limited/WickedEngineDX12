@@ -302,12 +302,16 @@ bool gg_weapon_shadow = true;
 
 // GGMAX BR-0061: DX11 parity for the Lua SetWeaponArmsVisible(1,...) — the game mirrors its bHideWeapons
 // here. DX11 RenderMeshes skipped every SHADERTYPE_WEAPON subset while it was set (DX11 wiRenderer.cpp
-// ~3682), in every pass. DX11 tagged that set in SetMeshDisableDepth, where DX12 sets GG_FORCEDEPTH, so this
-// is the same DisableObjectZDepth set (weapon, arms, HUD layers) - except that DX12 clears the flag again on
-// SetMeshTransparent / depth re-enable, which DX11 did not. Needs the default setup.ini weaponforcedepth=1
-// (=0 tags nothing, as for gg_weapon_shadow). Vehicle scripts (spacecraft.lua, aircraft.lua) use it to keep
-// the weapon firing while the first-person weapon/arms are not drawn.
+// ~3682), in every pass. Vehicle scripts (spacecraft.lua, aircraft.lua) use it to keep the weapon firing
+// while the first-person weapon/arms are not drawn.
+// GGMAX BR-0061b: the set is the GG_WEAPONSHADER material bit (== DX11 shaderType WEAPON), NOT GG_FORCEDEPTH.
+// SetMeshDisableDepth(true) sets it for any weaponforcedepth; only the game's DX11-mirrored shaderType writers
+// clear it, never SetMeshTransparent or depth re-enable. So prompt3d/PromptLocal planes, HUD layers, VR hands
+// and zdepth=2 entities hide too, as on DX11. weaponforcedepth=0 no longer changes what is hidden.
 bool gg_hide_weapons = false;
+// GGMAX BR-0061b: subsets skipped by gg_hide_weapons, cumulative (harness SET_WEAPONDEPTH readout). Only
+// touched while hiding. Proves non-carve members (prompts, zdepth=2 entities) are skipped.
+std::atomic<uint64_t> gg_dbg_hideweapon_skips{ 0 };
 
 // GGMAX 2.10: punctual lights use the DX11 product falloff (OPTION_BIT_GG_DX11_LIGHT_FALLOFF).
 // The DX11 product shaded every point/spot light as energy * (1 - d2/r2)^2 — no inverse-square
@@ -4704,8 +4708,12 @@ void RenderMeshes(
 				continue;
 
 			// GGMAX BR-0061: Lua SetWeaponArmsVisible(1,...) hides the first-person weapon set (DX11 parity).
-			if (gg_hide_weapons && material.IsForceDepth())
+			// BR-0061b: keyed on GG_WEAPONSHADER (DX11 SHADERTYPE_WEAPON, DX11 wiRenderer.cpp:3682), not GG_FORCEDEPTH.
+			if (gg_hide_weapons && material.IsWeaponShader())
+			{
+				gg_dbg_hideweapon_skips.fetch_add(1, std::memory_order_relaxed);
 				continue;
+			}
 
 			bool subsetRenderable = filterMask & material.GetFilterMask();
 

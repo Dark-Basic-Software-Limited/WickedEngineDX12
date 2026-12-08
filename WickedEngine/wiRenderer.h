@@ -151,6 +151,12 @@ namespace wi::renderer
 	extern bool gg_sun_lowres_bias_enable;
 	// GGMAX BR-0044: the same for point-light cube shadows below 256 (true = default; false = stock, A/B only).
 	extern bool gg_point_lowres_bias_enable;
+	// GGMAX BR-0062: true (default) = SPOT / RECT / POINT shadow maps are drawn with depth clip ON (the DX11 fork's state);
+	// false = depth clip off like the sun (pre-BR-0062, A/B only, harness SET_SHADOW_LOCALCLIP). The sun is never changed.
+	extern bool gg_local_shadow_depthclip;
+	// GGMAX BR-0062: CUMULATIVE local light shadow draws on the depth-clip twin / that fell back to depth clip off (instrument).
+	extern std::atomic<unsigned int> gg_dbg_local_clip_draws;
+	extern std::atomic<unsigned int> gg_dbg_local_clip_fallbacks;
 	// GGMAX BR-0048: true (default) = terrain chunks cast SUN shadows at their drawn LOD even with SHADOW_LOD_OVERRIDE on;
 	// false = the per-cascade override LOD like every other object (A/B only, harness SET_TERRAINSHADOWLOD).
 	extern bool gg_terrain_shadow_view_lod;

@@ -976,7 +976,7 @@ union ObjectRenderingVariant
 	struct
 	{
 		uint32_t renderpass : 4;	// wi::enums::RENDERPASS
-		uint32_t shadertype : 8;	// MaterialComponent::SHADERTYPE
+		uint32_t shadertype : 7;	// MaterialComponent::SHADERTYPE (GGMAX BR-0062: 8 -> 7 bits for gglocalclip; 12 types)
 		uint32_t blendmode : 4;		// wi::enums::BLENDMODE
 		uint32_t cullmode : 2;		// wi::graphics::CullMode
 		uint32_t tessellation : 1;	// bool
@@ -987,6 +987,7 @@ union ObjectRenderingVariant
 		uint32_t ggsuperquick : 2;	// GGMAX 3.34: 0 = stock, 1 = FLAT, 2 = AMBIENT, 3 = LIT
 		uint32_t ggterrain : 1;		// GGMAX 3.164: terrain triplanar PS (PSTYPE_OBJECT_GG_TERRAIN_TRIPLANAR)
 		uint32_t ggshadowbias : 2;	// GGMAX BR-0040: RENDERPASS_SHADOW only - 0 = stock, 1..3 = RSTYPE_SHADOW*_GG_LOWRES_n (sun at 512/256/128)
+		uint32_t gglocalclip : 1;	// GGMAX BR-0062: RENDERPASS_SHADOW only - 1 = RSTYPE_SHADOW*_GG_LOCALCLIP* (depth clip ON, local lights)
 	} bits;
 	uint32_t value;
 };
@@ -1002,6 +1003,7 @@ enum GGDEPTHMODE
 	GGDEPTHMODE_FORCEDEPTH_FILL,// weapon carve, MAIN back-face colour fill: DSSTYPE_FORCEDEPTH_FILL
 };
 static_assert(sizeof(ObjectRenderingVariant) == sizeof(uint32_t));
+static_assert(MaterialComponent::SHADERTYPE_COUNT <= (1 << 7), "ObjectRenderingVariant::shadertype is 7 bits (GGMAX BR-0062)");
 inline wi::unordered_map<uint32_t, PipelineState>& GetObjectPSOMap(ObjectRenderingVariant variant)
 {
 	static wi::unordered_map<uint32_t, PipelineState> PSO_object[RENDERPASS_COUNT][MaterialComponent::SHADERTYPE_COUNT][OBJECT_MESH_SHADER_PSO_COUNT];
@@ -3071,6 +3073,27 @@ void LoadShaders()
 													SetObjectPSO(lowvariant, lowpso);
 													});
 											}
+											// GGMAX BR-0062: the LOCAL light twins - stock and the three low-res biases, each with
+											// depth clip ON (see SetUpStates). Level 0 is built the way the stock pipeline is; the
+											// low-res ones are deferred like their BR-0040 siblings. RenderMeshes falls back to the
+											// depth-clip-off pipeline while a twin is missing, so they can never drop a caster.
+											for (uint32_t gg_lvl = 0; gg_lvl <= 3; ++gg_lvl)
+											{
+												PipelineStateDesc clipdesc = desc;
+												clipdesc.rs = &rasterizers[(gg_ds ? RSTYPE_SHADOW_DOUBLESIDED_GG_LOCALCLIP : RSTYPE_SHADOW_GG_LOCALCLIP) + gg_lvl];
+												ObjectRenderingVariant clipvariant = variant;
+												clipvariant.bits.ggshadowbias = gg_lvl;
+												clipvariant.bits.gglocalclip = 1;
+												PipelineState clippso;
+												const bool clipok = gg_lvl == 0
+													? device->CreatePipelineState(&clipdesc, &clippso, gg_pso_lazy_object ? nullptr : &renderpass_info)
+													: device->CreatePipelineState(&clipdesc, &clippso);
+												if (!clipok)
+													continue;
+												wi::eventhandler::Subscribe_Once(wi::eventhandler::EVENT_THREAD_SAFE_POINT, [=](uint64_t userdata) {
+													SetObjectPSO(clipvariant, clippso);
+													});
+											}
 										}
 									}
 									break;
@@ -3357,6 +3380,24 @@ void SetUpStates()
 		rasterizers[RSTYPE_SHADOW_GG_LOWRES_1 + gg_lvl - 1] = lowrs;
 		lowrs.cull_mode = CullMode::NONE;
 		rasterizers[RSTYPE_SHADOW_DOUBLESIDED_GG_LOWRES_1 + gg_lvl - 1] = lowrs;
+	}
+	// GGMAX BR-0062: the LOCAL light (spot / point / rect) copies of the four shadow rasterizers above with DEPTH CLIP ON -
+	// what the DX11 fork used for every shadow map (WickedRepo wiRenderer.cpp RSTYPE_SHADOW: DepthClipEnable = true). Upstream
+	// turned depth clip off for all shadow passes so that sun casters outside a cascade's depth slab are clamped instead of
+	// cut; that reason does not exist for a perspective local-light camera (near 0.1, far = the light's range: nothing behind
+	// the light or past its range can shadow a lit receiver). Without the near plane a 170-degree spot's caster with a vertex just
+	// in front of the light's plane keeps z/w far above 1, and the D32 bias (-1 x 2^(exp(max z)-23), slope -4, clamp 0 = none) can
+	// then push the whole triangle to depth 0 = the clear value = lit; how big z gets after guard-band clipping is the GPU's own
+	// business, so it differs by vendor. Depth clip ON caps z at 1 (DX11's numbers). Reported: on an NVIDIA GTX 1050
+	// (Pascal) DX12 a spot one floor up lit the room below through its walls and door while DX11 on the same laptop and DX12
+	// on an AMD RX 9060 XT blocked it (Lee, Naelurec "Galaxy Network"). The SUN keeps the states above unchanged.
+	for (int gg_lvl = 0; gg_lvl <= 3; ++gg_lvl)
+	{
+		RasterizerState cliprs = gg_lvl == 0 ? rasterizers[RSTYPE_SHADOW] : rasterizers[RSTYPE_SHADOW_GG_LOWRES_1 + gg_lvl - 1];
+		cliprs.depth_clip_enable = true;
+		rasterizers[RSTYPE_SHADOW_GG_LOCALCLIP + gg_lvl] = cliprs;
+		cliprs.cull_mode = CullMode::NONE;
+		rasterizers[RSTYPE_SHADOW_DOUBLESIDED_GG_LOCALCLIP + gg_lvl] = cliprs;
 	}
 
 	rs.fill_mode = FillMode::WIREFRAME;
@@ -4498,6 +4539,13 @@ void GG_EmitterInterleaveEnd(CommandList cmd)
 static thread_local uint32_t gg_sun_shadow_bias_level = 0;
 bool gg_sun_lowres_bias_enable = true;	// BR-0040 A/B switch (harness SET_SHADOW_RES sunbias 0|1): false = stock -4 slope at every resolution
 std::atomic<unsigned int> gg_dbg_sun_lowres_bias_draws{ 0 };	// per frame: sun shadow draws that used a low-res bias variant (instrument)
+// GGMAX BR-0062: set by DrawShadowmaps around the SPOT / RECT / POINT RenderMeshes calls only (same thread, so thread_local):
+// the shadow draws then use the depth-clip-ON twins (ObjectRenderingVariant::gglocalclip, RSTYPE_SHADOW*_GG_LOCALCLIP*).
+static thread_local bool gg_shadow_local_clip = false;
+bool gg_local_shadow_depthclip = true;	// BR-0062 A/B switch (harness SET_SHADOW_LOCALCLIP 0|1): false = depth clip off for local lights too (pre-BR-0062)
+std::atomic<unsigned int> gg_dbg_local_clip_draws{ 0 };		// CUMULATIVE: local light shadow draws that used a depth-clip twin (instrument;
+														// cumulative because cached local shadows re-render only on some frames)
+std::atomic<unsigned int> gg_dbg_local_clip_fallbacks{ 0 };	// CUMULATIVE: local light shadow draws that fell back to depth clip OFF (twin missing)
 static uint32_t gg_SunShadowBiasLevel(int resolution)
 {
 	if (resolution <= 0 || resolution >= 1024) return 0;	// 1024 / 2048 (and off): stock DX11 numbers
@@ -4919,6 +4967,28 @@ void RenderMeshes(
 							wi::terrain::gg_triplanar_draws.fetch_add(1, std::memory_order_relaxed);
 						}
 					}
+					else if (shadowRendering && gg_shadow_local_clip)
+					{
+						// GGMAX BR-0062: a SPOT / RECT / POINT light's shadow - the depth-clip-ON twin (DX11 parity), with the
+						// BR-0044 low-res bias level when one is set (not for terrain chunks, as below). Fallback order keeps the
+						// depth clip first: (level, clip) -> (0, clip) -> (level, no clip) -> (0, no clip) = stock.
+						const uint32_t gg_lvl = instancedBatch.gg_terrain ? 0u : gg_sun_shadow_bias_level;
+						const uint32_t gg_try[4][2] = { { gg_lvl, 1u }, { 0u, 1u }, { gg_lvl, 0u }, { 0u, 0u } };
+						for (const auto& gg_t : gg_try)
+						{
+							variant.bits.ggshadowbias = gg_t[0];
+							variant.bits.gglocalclip = gg_t[1];
+							pso = GetObjectPSO(variant);
+							if (pso != nullptr && pso->IsValid())
+								break;
+						}
+						if (variant.bits.gglocalclip)
+							gg_dbg_local_clip_draws.fetch_add(1, std::memory_order_relaxed);
+						else
+							gg_dbg_local_clip_fallbacks.fetch_add(1, std::memory_order_relaxed);
+						if (variant.bits.ggshadowbias != 0)
+							gg_dbg_sun_lowres_bias_draws.fetch_add(1, std::memory_order_relaxed); // BR-0044 point draws counted as before
+					}
 					else if (shadowRendering && gg_sun_shadow_bias_level > 0 && !instancedBatch.gg_terrain)
 					{
 						// GGMAX BR-0040: the sun at a low shadow resolution - the low-res slope bias twin, stock while missing.
@@ -5066,6 +5136,11 @@ void RenderMeshes(
 							if (variant.bits.ggshadowbias != 0 && (pso_backside == nullptr || !pso_backside->IsValid()))
 							{
 								variant.bits.ggshadowbias = 0; // GGMAX BR-0040: stock twin while the low-res one is missing
+								pso_backside = GetObjectPSO(variant);
+							}
+							if (variant.bits.gglocalclip != 0 && (pso_backside == nullptr || !pso_backside->IsValid()))
+							{
+								variant.bits.gglocalclip = 0; // GGMAX BR-0062: depth-clip-off twin while the local one is missing
 								pso_backside = GetObjectPSO(variant);
 							}
 						}
@@ -10245,8 +10320,10 @@ void DrawShadowmaps(
 
 				renderQueue.sort_opaque();
 				renderQueue_transparent.sort_transparent();
+				gg_shadow_local_clip = gg_local_shadow_depthclip; // GGMAX BR-0062: depth clip ON for local light shadows (DX11 parity)
 				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd);
 				RenderMeshes(vis, renderQueue_transparent, RENDERPASS_SHADOW, FILTER_TRANSPARENT | FILTER_WATER, cmd);
+				gg_shadow_local_clip = false;
 			}
 
 			if (!vis.visibleHairs.empty())
@@ -10416,9 +10493,11 @@ void DrawShadowmaps(
 				// its screen importance ('amount'), so a light across the room drew 64 or 32 texel faces at a 256 / 128 setting
 				// (DX11's cube array always drew the full setting) - those were the worst leaks.
 				gg_sun_shadow_bias_level = !gg_point_lowres_bias_enable ? 0u : gg_PointShadowBiasLevel(int(shadow_rect.h));
+				gg_shadow_local_clip = gg_local_shadow_depthclip; // GGMAX BR-0062: depth clip ON for local light shadows (DX11 parity)
 				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, camera_count);
 				RenderMeshes(vis, renderQueue_transparent, RENDERPASS_SHADOW, FILTER_TRANSPARENT | FILTER_WATER, cmd, 0, camera_count);
 				gg_sun_shadow_bias_level = 0;
+				gg_shadow_local_clip = false;
 			}
 
 			if (!vis.visibleHairs.empty())

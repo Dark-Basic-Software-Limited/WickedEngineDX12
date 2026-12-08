@@ -157,6 +157,14 @@ namespace wi::renderer
 	// GGMAX BR-0062: CUMULATIVE local light shadow draws on the depth-clip twin / that fell back to depth clip off (instrument).
 	extern std::atomic<unsigned int> gg_dbg_local_clip_draws;
 	extern std::atomic<unsigned int> gg_dbg_local_clip_fallbacks;
+	// GGMAX 2026-12-08 (DX11 parity): true (default) = SPOT shadow casters are culled to a sphere of 1.5x the light's range
+	// as well as its frustum (DX11 fork); false = frustum only (pre-2026-12-08, A/B only, harness SET_SPOT_SHADOW_SPHERECULL).
+	extern bool gg_spot_shadow_spherecull;
+	// CUMULATIVE (instrument): spot shadow map passes rendered, casters queued into them, and frustum-passing casters the
+	// range sphere rejected (counted in both A/B arms, so "would reject" is visible with the cull off too).
+	extern std::atomic<unsigned int> gg_dbg_spot_shadow_passes;
+	extern std::atomic<unsigned int> gg_dbg_spot_shadow_casters;
+	extern std::atomic<unsigned int> gg_dbg_spot_shadow_sphererejects;
 	// GGMAX BR-0048: true (default) = terrain chunks cast SUN shadows at their drawn LOD even with SHADOW_LOD_OVERRIDE on;
 	// false = the per-cascade override LOD like every other object (A/B only, harness SET_TERRAINSHADOWLOD).
 	extern bool gg_terrain_shadow_view_lod;

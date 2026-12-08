@@ -4546,6 +4546,12 @@ bool gg_local_shadow_depthclip = true;	// BR-0062 A/B switch (harness SET_SHADOW
 std::atomic<unsigned int> gg_dbg_local_clip_draws{ 0 };		// CUMULATIVE: local light shadow draws that used a depth-clip twin (instrument;
 														// cumulative because cached local shadows re-render only on some frames)
 std::atomic<unsigned int> gg_dbg_local_clip_fallbacks{ 0 };	// CUMULATIVE: local light shadow draws that fell back to depth clip OFF (twin missing)
+// GGMAX 2026-12-08 (Lee, DX11 parity): spot shadow casters culled to 1.5x the light's range sphere (see DrawShadowmaps SPOT).
+bool gg_spot_shadow_spherecull = true;	// A/B switch (harness SET_SPOT_SHADOW_SPHERECULL 0|1): false = frustum only (pre-2026-12-08)
+std::atomic<unsigned int> gg_dbg_spot_shadow_passes{ 0 };		// CUMULATIVE: spot shadow map passes that ran the caster loop
+std::atomic<unsigned int> gg_dbg_spot_shadow_casters{ 0 };		// CUMULATIVE: casters queued into spot shadow passes (opaque + transparent)
+std::atomic<unsigned int> gg_dbg_spot_shadow_sphererejects{ 0 };	// CUMULATIVE: frustum-passing casters outside the 1.5x range sphere
+																// (counted in both arms; with the cull off they are still queued)
 static uint32_t gg_SunShadowBiasLevel(int resolution)
 {
 	if (resolution <= 0 || resolution >= 1024) return 0;	// 1024 / 2048 (and off): stock DX11 numbers
@@ -10242,6 +10248,17 @@ void DrawShadowmaps(
 			if (!ggFillThis && !cam_frustum.Intersects(shcam.boundingfrustum)) // BR-0034: cached = render even when unseen
 				break;
 
+			// GGMAX 2026-12-08 (Lee, DX11 parity): the DX11 fork culled SPOT shadow casters to a sphere of 1.5x the light's
+			// range as well as its frustum (WICKEDREPO wiRenderer.cpp:7076-7083). The light adds nothing beyond its range, and
+			// any blocker of a lit point lies on the segment light->point, i.e. inside the range sphere, so a caster whose box
+			// misses the sphere cannot shadow anything (1.5x = DX11's margin). Frustum-only culling queued every caster in the
+			// cone out to the far plane (= range), which for GG's wide spots (Spotlight Radius 170 = 85 deg half-angle) is
+			// ~11x the range wide. SPOT only: DX11 had no rect light shadows, so RECTANGLE keeps the frustum-only loop.
+			const bool gg_spotSphereCull = (light.type == LightComponent::SPOT);
+			const Sphere gg_spotCasterSphere(light.position, light.GetRange() * 1.5f);
+			if (gg_spotSphereCull)
+				gg_dbg_spot_shadow_passes.fetch_add(1, std::memory_order_relaxed);
+
 			for (size_t i = 0; i < vis.scene->aabb_objects.size(); ++i)
 			{
 				const AABB& aabb = vis.scene->aabb_objects[i];
@@ -10253,6 +10270,13 @@ void DrawShadowmaps(
 						const float distanceSq = wi::math::DistanceSquared(EYE, object.center);
 						if (distanceSq > sqr(object.draw_distance + object.radius)) // Note: here I use draw_distance instead of fadeDeistance because this doesn't account for impostor switch fade
 							continue;
+
+						if (gg_spotSphereCull && !gg_spotCasterSphere.intersects(aabb))
+						{
+							gg_dbg_spot_shadow_sphererejects.fetch_add(1, std::memory_order_relaxed);
+							if (gg_spot_shadow_spherecull)
+								continue;
+						}
 
 						uint8_t shadow_lod = 0xFF;
 						if (shadow_lod_override)
@@ -10274,6 +10298,8 @@ void DrawShadowmaps(
 						if (filterMask & FILTER_OPAQUE)
 						{
 							renderQueue.add(batch);
+							if (gg_spotSphereCull)
+								gg_dbg_spot_shadow_casters.fetch_add(1, std::memory_order_relaxed);
 						}
 						if ((filterMask & FILTER_TRANSPARENT) || (filterMask & FILTER_WATER))
 						{
@@ -10281,6 +10307,8 @@ void DrawShadowmaps(
 							{
 								renderQueue_transparent.add(batch);
 								gg_dbg_transparent_shadow_batches.fetch_add(1, std::memory_order_relaxed); // GGMAX: is the transparent shadow atlas ever written?
+								if (gg_spotSphereCull)
+									gg_dbg_spot_shadow_casters.fetch_add(1, std::memory_order_relaxed);
 							}
 						}
 					}

@@ -159,6 +159,9 @@ namespace wi::renderer
 	// GGMAX 2026-12-09: the slope level (default 3 = -0.5) for the opaque casters of a SPOT / RECT light with Double-Sided Shadows
 	// ticked - closes the leak at a thin wall's base (A/B: SET_SHADOW_RES dsbias 0-3, 0 = stock).
 	extern uint32_t gg_ds_shadow_bias_level;
+	// GGMAX 2026-12-09: the level a GG light's "Spotlight Bias" = Default resolves to (3 = -0.5 = the Double-Sided tick's level;
+	// harness SET_SHADOW_RES spotdefbias 0-3). Lights with their own level (LightComponent::SetShadowBiasLevel) ignore the tick's bias.
+	extern uint32_t gg_spot_default_bias_level;
 	// GGMAX 2026-12-09: SPOT shadow camera near plane (> 0 = GG units, < 0 = that fraction of the light range; 0.1 = stock/DX11).
 	// The far plane is already the light range. A/B: harness SET_SHADOW_RES spotnear <value>. Default -0.01 (range / 100) since
 	// 2026-12-09 for Lee's manual test; stock / DX11 = 0.1.

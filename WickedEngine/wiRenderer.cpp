@@ -572,7 +572,7 @@ static uint64_t localShadowDecisionFrame = ~0ull;   // frame the Phase 2 decisio
 // light's DIRECTION and CONE ANGLE too. Without them, editing Spotlight Radius (or rotating
 // a spot in place) changed the projection while the cache kept serving the map rendered with
 // the old cone: shadows landed where they shouldn't until any move re-keyed the position.
-struct LocalShadowSlot { wi::ecs::Entity ent = wi::ecs::INVALID_ENTITY; int rx = 0, ry = 0, rw = 0, rh = 0; XMFLOAT3 pos = {}; float range = 0; XMFLOAT3 dir = {}; float cone = 0; XMFLOAT4 rot = {}; float length = 0, height = 0; int type = -1; bool ds = false; }; // BR-0034: rot/size/type too; 2026-12-08: ds = double-sided shadow flag
+struct LocalShadowSlot { wi::ecs::Entity ent = wi::ecs::INVALID_ENTITY; int rx = 0, ry = 0, rw = 0, rh = 0; XMFLOAT3 pos = {}; float range = 0; XMFLOAT3 dir = {}; float cone = 0; XMFLOAT4 rot = {}; float length = 0, height = 0; int type = -1; bool ds = false; int bias = -1; }; // BR-0034: rot/size/type too; 2026-12-08: ds = double-sided shadow flag; 2026-12-09: bias = per-light Spotlight Bias level
 static wi::vector<LocalShadowSlot> localShadowCache; // last-rendered granted layout (sorted by Entity)
 static uint32_t localShadowCacheAtlasW = 0, localShadowCacheAtlasH = 0;
 // ★★★ GGMAX BR-0034: PER-LIGHT layout invalidation + STICKY atlas places.
@@ -4684,6 +4684,22 @@ uint32_t gg_spot_shadow_bias_level = 0;
 // light showed only a trimmed highlight tip on a grazing-lit pipe at level 3. The flag is DX12-only (DX11 culled the back faces
 // and had no per-light switch), so no DX11 light changes; unticked lights keep DX11's -4. Point lights are NOT changed yet.
 uint32_t gg_ds_shadow_bias_level = 3;
+// GGMAX 2026-12-09 (Lee: "separate this bias from the tick ... per-light BIAS value ... default set to the value when the double
+// sided shadow is ticked"): the level GG's per-light "Spotlight Bias" = Default resolves to (GG passes it each frame through
+// LightComponent::SetShadowBiasLevel; harness SET_SHADOW_RES spotdefbias 0-3). 3 = slope -0.5 = the Double-Sided tick's level.
+// DX11 used -4 (level 0) for every spot: a light the user leaves at Default meets the ground tighter than DX11 did.
+uint32_t gg_spot_default_bias_level = 3;
+// The opaque-caster slope level of one SPOT / RECT shadow pass (single map and RIM strip alike). A light with its own level
+// (GG's Spotlight Bias) uses it and the Double-Sided flag only sets cull NONE; a light nobody set keeps the legacy rule.
+static inline uint32_t gg_LocalOpaqueShadowBiasLevel(const LightComponent& light, bool doubleSidedPass)
+{
+	const int own = light.GetShadowBiasLevel();
+	if (own >= 0)
+		return own > 3 ? 3u : (uint32_t)own;
+	const uint32_t ab = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
+	const uint32_t ds = gg_ds_shadow_bias_level > 3 ? 3u : gg_ds_shadow_bias_level;
+	return (doubleSidedPass && ds > ab) ? ds : ab;
+}
 // GGMAX 2026-12-09 (Lee, Galaxy Network SPOT2 - a box pushed through the single-sided wall still lets light 538 onto the blue
 // wall): the SPOT shadow camera's near plane. The spot depth is reversed-Z perspective over [near, light range] - the far plane
 // IS the light range already (DX11 identical: 0.1 .. range) - so a stored depth moves only near/d^2 per world unit at distance d.
@@ -6544,6 +6560,7 @@ void UpdateVisibility(Visibility& vis)
 				s.dir = L.direction; s.cone = L.outerConeAngle; // 2.07c: rotation/cone edits must invalidate
 				s.rot = L.rotation; s.length = L.length; s.height = L.height; s.type = (int)lt; // BR-0034: roll / rect size / type feed the shadow camera
 				s.ds = gg_light_doublesided_shadows && L.IsDoubleSidedShadow(); // GGMAX 2026-12-08: ticking Double-Sided Shadows must re-render the map
+				s.bias = L.GetShadowBiasLevel(); // GGMAX 2026-12-09: moving a light's Spotlight Bias slider must re-render its map
 				cur.push_back(s);
 			}
 			std::sort(cur.begin(), cur.end(),
@@ -6609,7 +6626,7 @@ void UpdateVisibility(Visibility& vis)
 							|| a.pos.x != b.pos.x || a.pos.y != b.pos.y || a.pos.z != b.pos.z || a.range != b.range
 							|| a.dir.x != b.dir.x || a.dir.y != b.dir.y || a.dir.z != b.dir.z || a.cone != b.cone
 							|| a.rot.x != b.rot.x || a.rot.y != b.rot.y || a.rot.z != b.rot.z || a.rot.w != b.rot.w
-							|| a.length != b.length || a.height != b.height || a.type != b.type || a.ds != b.ds);
+							|| a.length != b.length || a.height != b.height || a.type != b.type || a.ds != b.ds || a.bias != b.bias);
 					}
 					if (!same)
 						ggLayoutDirty.push_back(a.ent);
@@ -10543,12 +10560,8 @@ void DrawShadowmaps(
 					gg_shadow_force_doublesided = gg_light_doublesided_shadows && light.IsDoubleSidedShadow(); // per-light, opaque only
 					if (gg_shadow_force_doublesided && !renderQueue.empty())
 						gg_dbg_ds_shadow_passes.fetch_add(1, std::memory_order_relaxed);
-					{
-						// the SPOT slope levels (see the single-map draw below): Double-Sided lights' opaque casters on the tight twin
-						const uint32_t gg_ab = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
-						const uint32_t gg_ds = gg_ds_shadow_bias_level > 3 ? 3u : gg_ds_shadow_bias_level;
-						gg_sun_shadow_bias_level = (gg_shadow_force_doublesided && gg_ds > gg_ab) ? gg_ds : gg_ab;
-					}
+					// the SPOT slope level (see the single-map draw below): the light's own Spotlight Bias, else the legacy rule
+					gg_sun_shadow_bias_level = gg_LocalOpaqueShadowBiasLevel(light, gg_shadow_force_doublesided);
 					RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, camera_count);
 					gg_shadow_force_doublesided = false;
 					gg_sun_shadow_bias_level = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
@@ -10699,14 +10712,10 @@ void DrawShadowmaps(
 				gg_shadow_force_doublesided = gg_light_doublesided_shadows && light.IsDoubleSidedShadow(); // GGMAX 2026-12-08: per-light, opaque only
 				if (gg_shadow_force_doublesided && !renderQueue.empty())
 					gg_dbg_ds_shadow_passes.fetch_add(1, std::memory_order_relaxed);
-				{
-					// GGMAX 2026-12-09: a light with Double-Sided Shadows ticked also draws its OPAQUE casters on the tight
-					// slope twin (gg_ds_shadow_bias_level, default 3 = -0.5) - see gg_ds_shadow_bias_level. Other lights and
-					// transparent casters keep the A/B level (0 = stock -4, DX11).
-					const uint32_t gg_ab = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
-					const uint32_t gg_ds = gg_ds_shadow_bias_level > 3 ? 3u : gg_ds_shadow_bias_level;
-					gg_sun_shadow_bias_level = (gg_shadow_force_doublesided && gg_ds > gg_ab) ? gg_ds : gg_ab;
-				}
+				// GGMAX 2026-12-09: the OPAQUE casters' slope twin = the light's own Spotlight Bias level (GG sets every placed light;
+				// the Double-Sided flag then only means cull NONE), else the legacy rule: Double-Sided raises the A/B level to
+				// gg_ds_shadow_bias_level (3 = -0.5). Transparent casters keep the A/B level (0 = stock -4, DX11).
+				gg_sun_shadow_bias_level = gg_LocalOpaqueShadowBiasLevel(light, gg_shadow_force_doublesided);
 				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd);
 				gg_shadow_force_doublesided = false;
 				gg_sun_shadow_bias_level = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;

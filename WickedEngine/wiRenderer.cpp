@@ -4633,7 +4633,7 @@ void GG_EmitterInterleaveEnd(CommandList cmd)
 // by RenderMeshes: 0 = stock shadow rasterizer, 1..3 = the low-resolution slope bias (ObjectRenderingVariant::ggshadowbias).
 static thread_local uint32_t gg_sun_shadow_bias_level = 0;
 bool gg_sun_lowres_bias_enable = true;	// BR-0040 A/B switch (harness SET_SHADOW_RES sunbias 0|1): false = stock -4 slope at every resolution
-std::atomic<unsigned int> gg_dbg_sun_lowres_bias_draws{ 0 };	// per frame: sun shadow draws that used a low-res bias variant (instrument)
+std::atomic<unsigned int> gg_dbg_sun_lowres_bias_draws{ 0 };	// per frame: sun (+ BR-0044 point) shadow draws on a reduced slope variant - since 12-09 this includes every non-terrain sun draw at the level's Sun Shadow Bias step 1-3 (default 3), not only low-res suns
 // GGMAX BR-0062: set by DrawShadowmaps around the SPOT / RECT / POINT RenderMeshes calls only (same thread, so thread_local):
 // the shadow draws then use the depth-clip-ON twins (ObjectRenderingVariant::gglocalclip, RSTYPE_SHADOW*_GG_LOCALCLIP*).
 static thread_local bool gg_shadow_local_clip = false;
@@ -4655,12 +4655,27 @@ std::atomic<unsigned int> gg_dbg_spot_shadow_sphererejects{ 0 };	// CUMULATIVE: 
 static thread_local bool gg_shadow_force_doublesided = false;
 bool gg_light_doublesided_shadows = true;	// A/B switch (harness SET_LIGHT_DSSHADOW_ENABLE 0|1): false = ignore the per-light flag
 std::atomic<unsigned int> gg_dbg_ds_shadow_passes{ 0 };	// CUMULATIVE: local light opaque shadow passes drawn with forced double-sided casters
+// 2026-12-09 (Lee, TESTPRO2 testpro2 garage door: a thin lit line of sand along the base of a wall in sun). The sun's OBJECT
+// casters' slope level, 0..3 = slope -4 / -2 / -1 / -0.5. The -4 push is 4 cascade texels along the light (D3D float-depth
+// slope bias), so near the camera (cascade 0 texel ~0.6 units at 2048) the ground within ~1.6 units of a wall's sunny face
+// reads as lit. testpro2 at 2048: visible seam columns 371 (level 0) -> 4 (1) -> 1 (2, 3 = noise floor).
+//   gg_sun_bias_level_user     = GG's per-level "Sun Shadow Bias" (UI 4..1 = level 0..3), written every frame by the game.
+//   BR-0040 resolution level   = 1 at 512, 2 at 256, 3 at 128 (keeps the WORLD push of a 1024 sun), when gg_sun_lowres_bias_enable.
+//   effective = max(user, resolution level): the slider is the MINIMUM tightness, and a low-resolution sun keeps the BR-0040
+//   level it already ships with (summing them darkened 512-sun demos: Grand Canyon rock-face acne at -1, CORE 6 sweep 12-09).
+//   gg_sun_bias_level_override = harness A/B (SET_SHADOW_RES sunlevel <-1..3>), -1 = none.
+// Terrain casters stay at level 0 (BR-0048).
+int gg_sun_bias_level_override = -1;
+uint32_t gg_sun_bias_level_user = 0;
 static uint32_t gg_SunShadowBiasLevel(int resolution)
 {
-	if (resolution <= 0 || resolution >= 1024) return 0;	// 1024 / 2048 (and off): stock DX11 numbers
-	if (resolution >= 512) return 1;
-	if (resolution >= 256) return 2;
-	return 3;
+	if (gg_sun_bias_level_override >= 0) return (uint32_t)(gg_sun_bias_level_override > 3 ? 3 : gg_sun_bias_level_override);
+	if (!gg_sun_lowres_bias_enable) return 0u;	// harness `sunbias 0` = the stock DX11 -4 at every resolution, the level's slider included (A/B only)
+	uint32_t res_level = 0;
+	if (resolution > 0 && resolution < 1024)
+		res_level = resolution >= 512 ? 1u : (resolution >= 256 ? 2u : 3u);
+	const uint32_t lv = gg_sun_bias_level_user > res_level ? gg_sun_bias_level_user : res_level;
+	return lv > 3 ? 3u : lv;
 }
 // GGMAX BR-0048: terrain chunks cast SUN shadows at the LOD the camera DRAWS them with (object.lod), not the
 // per-cascade projected-size LOD of SHADOW_LOD_OVERRIDE (on with Delayed Shadows). A far chunk drawn coarse but cast
@@ -10360,7 +10375,7 @@ void DrawShadowmaps(
 				renderQueue_transparent.sort_transparent();
 				// GGMAX BR-0040: the sun's own resolution setting (not the packer-scaled rect, so a crowded atlas never
 				// moves the 1024/2048 numbers) picks the slope bias - see SetUpStates
-				gg_sun_shadow_bias_level = !gg_sun_lowres_bias_enable ? 0u : gg_SunShadowBiasLevel(light.forced_shadow_resolution >= 0 ? light.forced_shadow_resolution : max_shadow_resolution_2D);
+				gg_sun_shadow_bias_level = gg_SunShadowBiasLevel(light.forced_shadow_resolution >= 0 ? light.forced_shadow_resolution : max_shadow_resolution_2D);
 				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, cascade_count);
 				RenderMeshes(vis, renderQueue_transparent, RENDERPASS_SHADOW, FILTER_TRANSPARENT | FILTER_WATER, cmd, 0, cascade_count);
 				gg_sun_shadow_bias_level = 0;

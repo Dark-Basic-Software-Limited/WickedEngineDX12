@@ -156,6 +156,9 @@ namespace wi::renderer
 	// GGMAX 2026-12-09: the slope level (default 3 = -0.5) for the opaque casters of a SPOT / RECT light with Double-Sided Shadows
 	// ticked - closes the leak at a thin wall's base (A/B: SET_SHADOW_RES dsbias 0-3, 0 = stock).
 	extern uint32_t gg_ds_shadow_bias_level;
+	// GGMAX 2026-12-09: SPOT shadow camera near plane (> 0 = GG units, < 0 = that fraction of the light range; 0.1 = stock/DX11).
+	// The far plane is already the light range. A/B: harness SET_SHADOW_RES spotnear <value>.
+	extern float gg_spot_shadow_near;
 	// GGMAX BR-0062: true (default) = SPOT / RECT / POINT shadow maps are drawn with depth clip ON (the DX11 fork's state);
 	// false = depth clip off like the sun (pre-BR-0062, A/B only, harness SET_SHADOW_LOCALCLIP). The sun is never changed.
 	extern bool gg_local_shadow_depthclip;

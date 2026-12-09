@@ -4089,7 +4089,12 @@ inline void CreateSpotLightShadowCam(const LightComponent& light, SHCAM& shcam)
 	}
 	else
 	{
-		shcam.init(light.position, light.rotation, 0.1f, light.GetRange(), light.outerConeAngle * 2);
+		// GGMAX 2026-12-09: near plane from gg_spot_shadow_near (stock 0.1; see its definition). Every spot shadow matrix -
+		// the render pass AND the receivers' - comes from this function, so they always agree.
+		const float gg_range = light.GetRange();
+		float gg_near = gg_spot_shadow_near < 0 ? -gg_spot_shadow_near * gg_range : gg_spot_shadow_near;
+		gg_near = clamp(gg_near, 0.01f, gg_range * 0.5f);
+		shcam.init(light.position, light.rotation, gg_near, gg_range, light.outerConeAngle * 2);
 	}
 }
 inline void CreateDirLightShadowCams(const LightComponent& light, CameraComponent camera, SHCAM* shcams, size_t shcam_count, const wi::rectpacker::Rect& shadow_rect, const Sphere* dedicated_shadows = nullptr, size_t dedicated_shadow_count = 0)
@@ -4595,6 +4600,15 @@ uint32_t gg_spot_shadow_bias_level = 0;
 // light showed only a trimmed highlight tip on a grazing-lit pipe at level 3. The flag is DX12-only (DX11 culled the back faces
 // and had no per-light switch), so no DX11 light changes; unticked lights keep DX11's -4. Point lights are NOT changed yet.
 uint32_t gg_ds_shadow_bias_level = 3;
+// GGMAX 2026-12-09 (Lee, Galaxy Network SPOT2 - a box pushed through the single-sided wall still lets light 538 onto the blue
+// wall): the SPOT shadow camera's near plane. The spot depth is reversed-Z perspective over [near, light range] - the far plane
+// IS the light range already (DX11 identical: 0.1 .. range) - so a stored depth moves only near/d^2 per world unit at distance d.
+// The receiver's feather (shadow_2D_feathered: saturate((stored - receiver) * 65536), DX11's constant) is fixed in DEPTH units,
+// so in world units it is d^2 / (65536 * near) wide: ~46 units at 550 with near 0.1 - an occluder closer than that to the surface
+// behind it only PARTLY shadows it. The slope-scaled bias push does not depend on near (both sides scale with it).
+// > 0 = absolute near in GG units, < 0 = that fraction of the light range (-0.01 = range / 100). Casters nearer the light than
+// the near plane are clipped (local shadow maps draw with depth clip ON since BR-0062). A/B: harness SET_SHADOW_RES spotnear.
+float gg_spot_shadow_near = 0.1f;
 static uint32_t gg_PointShadowBiasLevel(int resolution)
 {
 	if (resolution <= 0 || resolution >= 256) return 0;

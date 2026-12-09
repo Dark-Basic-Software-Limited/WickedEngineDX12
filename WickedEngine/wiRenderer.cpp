@@ -4608,7 +4608,9 @@ uint32_t gg_ds_shadow_bias_level = 3;
 // behind it only PARTLY shadows it. The slope-scaled bias push does not depend on near (both sides scale with it).
 // > 0 = absolute near in GG units, < 0 = that fraction of the light range (-0.01 = range / 100). Casters nearer the light than
 // the near plane are clipped (local shadow maps draw with depth clip ON since BR-0062). A/B: harness SET_SHADOW_RES spotnear.
-float gg_spot_shadow_near = 0.1f;
+// 2026-12-09 TEST DEFAULT for Lee's manual check: range / 100 (light 538 = 10 units). Measured at near 10 + slope -0.5: wall
+// strip 21.5 -> 5.6, floor glow 35.4 -> 3.2, BUT acne stripes on grazing-lit faces (the old wide feather hid them). Stock = 0.1f.
+float gg_spot_shadow_near = -0.01f;
 static uint32_t gg_PointShadowBiasLevel(int resolution)
 {
 	if (resolution <= 0 || resolution >= 256) return 0;

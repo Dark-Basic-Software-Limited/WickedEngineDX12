@@ -4122,10 +4122,16 @@ float gg_spot_rim_shadow_deg = 130.0f;
 float gg_spot_rim_face_scale = 0.577f;
 // The spot shadow near plane (gg_spot_shadow_near: > 0 absolute, < 0 fraction of the range), shared by the single map and the
 // rim maps so they store the same depths and the same feather.
+// 2026-12-09 pre-cut review of 091226: the FRACTION mode is capped at this many GG units. Depth clip ON (BR-0062) drops every
+// caster nearer the light than the near plane, so range / 100 alone (10 units at range 1000, 50 at 5000) let a spot placed
+// that close to a wall, floor or door shine straight through it - BR-0062's own symptom. SPOT2 light 538 (range 1000) A/B,
+// light-only at Lee's view: near 10 floor 0 / blue wall 45; near 4 = 359 / 471 (14 px brighter in the whole frame); near 2
+// = 1,939 / 1,640; near 0.1 (stock) = 1,102,389 / 259,388. Absolute mode (spotnear > 0) is not capped (A/B).
+float gg_spot_shadow_near_cap = 4.0f;
 static float gg_SpotShadowNear(const LightComponent& light)
 {
 	const float gg_range = light.GetRange();
-	const float gg_near = gg_spot_shadow_near < 0 ? -gg_spot_shadow_near * gg_range : gg_spot_shadow_near;
+	const float gg_near = gg_spot_shadow_near < 0 ? std::min(-gg_spot_shadow_near * gg_range, gg_spot_shadow_near_cap) : gg_spot_shadow_near;
 	return clamp(gg_near, 0.01f, gg_range * 0.5f);
 }
 // The ONLY place that decides rim vs single map (UpdateVisibility's rect sizing). Everything after reads the rect shape.

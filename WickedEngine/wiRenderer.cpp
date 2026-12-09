@@ -4082,6 +4082,42 @@ struct SHCAM
 		XMStoreFloat4(&boundingfrustum.Orientation, XMQuaternionNormalize(XMLoadFloat4(&boundingfrustum.Orientation)));
 	};
 };
+// GGMAX 2026-12-09 EXPERIMENT (Lee: "try the cube face experiment in SPOT2 at 170"): a SPOT whose FULL cone is wider than
+// gg_spot_cube_shadow_deg draws its shadow into six world-aligned cube faces (the point light's 6F x F atlas strip and its
+// one-pass instanced face draw) instead of ONE perspective map whose FOV = the cone. A 170-deg map spends 94% of its texels on
+// the dim 70-85 deg rim and its texel at the axis is 4.2x coarser per axis than a 140-deg map's; a cube face's pitch varies
+// only ~2x. What it keeps from the SPOT path: the near plane (gg_SpotShadowNear), the slope bias (spot / Double-Sided level),
+// and the receiver compare - the feathered gather on the chosen face (shadow_cube_spot), NOT shadow_cube's hard 0.989 cushion
+// (a 1.1%-of-distance contact leak). Faces the cone cannot reach are neither drawn nor sampled (the strip still reserves 6).
+// Face size = spot setting * gg_spot_cube_face_scale (0.41: six faces cost the same atlas area as the square map).
+// 0 = off = stock (one perspective map, DX11). A/B: harness SET_SHADOW_RES spotcube <deg> / spotcubeface <scale>.
+float gg_spot_cube_shadow_deg = 0.0f;
+float gg_spot_cube_face_scale = 0.41f;
+// The spot shadow near plane (gg_spot_shadow_near: > 0 absolute, < 0 fraction of the range), shared by the perspective map
+// and the cube-face experiment so both see the same depth feather.
+static float gg_SpotShadowNear(const LightComponent& light)
+{
+	const float gg_range = light.GetRange();
+	const float gg_near = gg_spot_shadow_near < 0 ? -gg_spot_shadow_near * gg_range : gg_spot_shadow_near;
+	return clamp(gg_near, 0.01f, gg_range * 0.5f);
+}
+static bool gg_SpotUsesCubeShadow(const LightComponent& light)
+{
+	return gg_spot_cube_shadow_deg > 0.0f && light.type == LightComponent::SPOT && light.forced_shadow_resolution < 0
+		&& light.outerConeAngle * 2.0f > XMConvertToRadians(gg_spot_cube_shadow_deg);
+}
+// Can any direction inside the spot's cone fall on cube face 'face' (0..5 = +x -x +y -y +z -z, the CreateCubemapCameras order
+// and cubemap_to_uv's face index)? A face holds directions up to 54.74 deg (its corners) from its axis, so it is needed only if
+// its axis is within outer + 54.74 deg of the cone axis (conservative, +1 deg margin). The spot shines along -direction.
+static bool gg_SpotCubeFaceInCone(const LightComponent& light, uint32_t face)
+{
+	const float gg_reach = light.outerConeAngle + XMConvertToRadians(55.74f);
+	if (gg_reach >= XM_PI)
+		return true;
+	const float gg_axis[6][3] = { {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1} };
+	const float gg_dot = -(gg_axis[face][0] * light.direction.x + gg_axis[face][1] * light.direction.y + gg_axis[face][2] * light.direction.z);
+	return gg_dot > std::cos(gg_reach);
+}
 inline void CreateSpotLightShadowCam(const LightComponent& light, SHCAM& shcam)
 {
 	if (light.type == LightComponent::RECTANGLE)
@@ -4100,10 +4136,7 @@ inline void CreateSpotLightShadowCam(const LightComponent& light, SHCAM& shcam)
 	{
 		// GGMAX 2026-12-09: near plane from gg_spot_shadow_near (stock 0.1; see its definition). Every spot shadow matrix -
 		// the render pass AND the receivers' - comes from this function, so they always agree.
-		const float gg_range = light.GetRange();
-		float gg_near = gg_spot_shadow_near < 0 ? -gg_spot_shadow_near * gg_range : gg_spot_shadow_near;
-		gg_near = clamp(gg_near, 0.01f, gg_range * 0.5f);
-		shcam.init(light.position, light.rotation, gg_near, gg_range, light.outerConeAngle * 2);
+		shcam.init(light.position, light.rotation, gg_SpotShadowNear(light), light.GetRange(), light.outerConeAngle * 2);
 	}
 }
 inline void CreateDirLightShadowCams(const LightComponent& light, CameraComponent camera, SHCAM* shcams, size_t shcam_count, const wi::rectpacker::Rect& shadow_rect, const Sphere* dedicated_shadows = nullptr, size_t dedicated_shadow_count = 0)
@@ -6170,6 +6203,13 @@ void UpdateVisibility(Visibility& vis)
 						rect.w = int(light.forced_shadow_resolution);
 						rect.h = int(light.forced_shadow_resolution);
 					}
+					else if (gg_SpotUsesCubeShadow(light))
+					{
+						// GGMAX 2026-12-09 EXPERIMENT: a wide spot as a 6-face cube strip (see gg_spot_cube_shadow_deg)
+						const int gg_face = int(max_shadow_resolution_spot * gg_spot_cube_face_scale * amount);
+						rect.w = gg_face * 6;
+						rect.h = gg_face;
+					}
 					else
 					{
 						// GGMAX 2.07: spot/rect lights size from the spot resolution knob, not the sun cascade knob
@@ -6255,6 +6295,10 @@ void UpdateVisibility(Visibility& vis)
 							case LightComponent::POINT:
 								lightrect.w /= 6;
 								break;
+							case LightComponent::SPOT:
+								if (gg_SpotUsesCubeShadow(light))
+									lightrect.w /= 6; // GGMAX 2026-12-09 EXPERIMENT: cube-face spot, one face wide like a point
+								break;
 							default:
 								break;
 							}
@@ -6283,7 +6327,7 @@ void UpdateVisibility(Visibility& vis)
 						d.slices = 1;
 						if (d.type == (int)LightComponent::DIRECTIONAL)
 							d.slices = int(vis.scene->lights[dbg_li].cascade_distances.size() + vis.scene->character_dedicated_shadows.size());
-						else if (d.type == (int)LightComponent::POINT)
+						else if (d.type == (int)LightComponent::POINT || gg_SpotUsesCubeShadow(vis.scene->lights[dbg_li]))
 							d.slices = 6;
 					}
 
@@ -7662,6 +7706,22 @@ void UpdatePerFrameData(
 				SHCAM shcam;
 				CreateSpotLightShadowCam(light, shcam);
 				XMStoreFloat4x4(&matrixArray[matrixCounter++], shcam.view_projection);
+			}
+
+			// GGMAX 2026-12-09 EXPERIMENT (gg_spot_cube_shadow_deg): a cube-face spot also needs the face depth remap. The spot's
+			// fp16 'remap' field already holds its cone AngleScale/Offset, so the two constants ride the NEXT matrix slot at full
+			// float precision, on the diagonal (_11 / _22) so row/column packing cannot swap them. Slot +0 stays the perspective
+			// matrix (light masks still project through it).
+			if (shadowmap && gg_SpotUsesCubeShadow(light) && matrixCounter < MATRIXARRAY_COUNT)
+			{
+				const float gg_n = gg_SpotShadowNear(light);
+				const float gg_f = std::max(1.0f, light.GetRange());
+				const float gg_remapNear = gg_n / (gg_n - gg_f); // reversed-Z: depth 1 at the near plane, 0 at the range
+				float4x4 gg_cubeParams = {};
+				gg_cubeParams._11 = gg_remapNear;
+				gg_cubeParams._22 = -gg_remapNear * gg_f;
+				matrixArray[matrixCounter++] = gg_cubeParams;
+				shaderentity.SetFlags(ENTITY_FLAG_LIGHT_SPOT_CUBESHADOW);
 			}
 
 			if (light.IsCastingShadow() && (!GG_LocalShadowBudgetActive() || shadow_rect.w > 0))
@@ -10029,6 +10089,17 @@ void DrawShadowmaps(
 				for (int ggFace = 0; ggFace < 6; ++ggFace)
 					ggClearRect(r.x + ggFace * r.w, r.y, r.w, r.h);
 				break;
+			case LightComponent::SPOT:
+				if (gg_SpotUsesCubeShadow(light)) // GGMAX 2026-12-09 EXPERIMENT: cube-face spot = six face clears, like a point
+				{
+					for (int ggFace = 0; ggFace < 6; ++ggFace)
+						ggClearRect(r.x + ggFace * r.w, r.y, r.w, r.h);
+				}
+				else
+				{
+					ggClearRect(r.x, r.y, r.w, r.h);
+				}
+				break;
 			default:
 				ggClearRect(r.x, r.y, r.w, r.h);
 				break;
@@ -10317,6 +10388,8 @@ void DrawShadowmaps(
 			// stopped spot shadow RENDERING while the rect still packed (sampled as empty = lit).
 			if (max_shadow_resolution_spot == 0 && light.forced_shadow_resolution < 0)
 				break;
+			if (gg_SpotUsesCubeShadow(light))
+				goto gg_spot_as_cube; // GGMAX 2026-12-09 EXPERIMENT: drawn by the POINT case's cube-face pass (gg_spot_cube_shadow_deg)
 
 			SHCAM shcam;
 			CreateSpotLightShadowCam(light, shcam);
@@ -10483,12 +10556,17 @@ void DrawShadowmaps(
 		break;
 		case LightComponent::POINT:
 		{
-			if (max_shadow_resolution_cube == 0 && light.forced_shadow_resolution < 0)
+		gg_spot_as_cube:
+			// GGMAX 2026-12-09 EXPERIMENT: a wide SPOT (gg_SpotUsesCubeShadow) arrives here from the SPOT case. It takes the spot's
+			// near plane (the receiver's remap in the spot entity uses the same one), skips faces its cone cannot reach, and
+			// draws on the spot / Double-Sided slope level instead of the point's face-size level.
+			const bool gg_cubeSpot = (light.GetType() == LightComponent::SPOT);
+			if (!gg_cubeSpot && max_shadow_resolution_cube == 0 && light.forced_shadow_resolution < 0)
 				break;
 
 			Sphere boundingsphere(light.position, light.GetRange());
 
-			const float zNearP = 0.1f;
+			const float zNearP = gg_cubeSpot ? gg_SpotShadowNear(light) : 0.1f;
 			const float zFarP = std::max(1.0f, light.GetRange());
 			SHCAM cameras[6];
 			CreateCubemapCameras(light.position, zNearP, zFarP, cameras, arraysize(cameras));
@@ -10506,6 +10584,9 @@ void DrawShadowmaps(
 				vp[shcam].height = float(shadow_rect.h);
 				scissors[shcam].from_viewport(vp[shcam]);
 
+				// GGMAX 2026-12-09 EXPERIMENT: a cube-face spot never samples a face outside its cone - do not draw it
+				if (gg_cubeSpot && !gg_SpotCubeFaceInCone(light, shcam))
+					continue;
 				// Check if cubemap face frustum is visible from main camera, otherwise, it will be skipped:
 				if (ggFillThis || cam_frustum.Intersects(cameras[shcam].boundingfrustum)) // BR-0034: cached = all 6 faces
 				{
@@ -10614,8 +10695,17 @@ void DrawShadowmaps(
 				gg_shadow_force_doublesided = gg_light_doublesided_shadows && light.IsDoubleSidedShadow(); // GGMAX 2026-12-08: per-light, opaque only
 				if (gg_shadow_force_doublesided && !renderQueue.empty())
 					gg_dbg_ds_shadow_passes.fetch_add(1, std::memory_order_relaxed);
+				const uint32_t gg_spotAb = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
+				if (gg_cubeSpot)
+				{
+					// GGMAX 2026-12-09 EXPERIMENT: a cube-face spot keeps the SPOT slope levels (see the SPOT case)
+					const uint32_t gg_dsLvl = gg_ds_shadow_bias_level > 3 ? 3u : gg_ds_shadow_bias_level;
+					gg_sun_shadow_bias_level = (gg_shadow_force_doublesided && gg_dsLvl > gg_spotAb) ? gg_dsLvl : gg_spotAb;
+				}
 				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, camera_count);
 				gg_shadow_force_doublesided = false;
+				if (gg_cubeSpot)
+					gg_sun_shadow_bias_level = gg_spotAb;
 				RenderMeshes(vis, renderQueue_transparent, RENDERPASS_SHADOW, FILTER_TRANSPARENT | FILTER_WATER, cmd, 0, camera_count);
 				gg_sun_shadow_bias_level = 0;
 				gg_shadow_local_clip = false;
@@ -10638,6 +10728,8 @@ void DrawShadowmaps(
 					// SHCAM array and derives its viewport from shcam directly. It has to be the same
 					// frustum TEST, not the same bound.
 					if (!ggFillThis && !cam_frustum.Intersects(cameras[shcam].boundingfrustum)) // same test as the face loop
+						continue;
+					if (gg_cubeSpot && !gg_SpotCubeFaceInCone(light, shcam)) // GGMAX 2026-12-09 EXPERIMENT: same cone skip as the face loop
 						continue;
 
 					XMStoreFloat4x4(&cb.cameras[0].view_projection, cameras[shcam].view_projection);

@@ -429,6 +429,15 @@ inline void light_spot(in ShaderEntity light, in Surface surface, inout Lighting
 		if ((GetFrame().options & OPTION_BIT_RAYTRACED_SHADOWS) == 0 || GetCamera().texture_rtshadow_index < 0 || (GetCamera().options & SHADERCAMERA_OPTION_USE_SHADOW_MASK) == 0)
 #endif // SHADOW_MASK_ENABLED
 		{
+		[branch]
+		if (light.GetFlags() & ENTITY_FLAG_LIGHT_SPOT_CUBESHADOW)
+		{
+			// GGMAX 2026-12-09 EXPERIMENT (gg_spot_cube_shadow_deg): this wide spot's shadow is in cube faces
+			const float4x4 gg_cubeParams = load_entitymatrix(light.GetMatrixIndex() + 1);
+			light_color *= shadow_cube_spot(light, Lunnormalized, gg_cubeParams[0][0], gg_cubeParams[1][1]);
+		}
+		else
+		{
 			float4 shadow_pos = mul(load_entitymatrix(light.GetMatrixIndex() + 0), float4(surface.P, 1));
 			shadow_pos.xyz /= shadow_pos.w;
 			float2 shadow_uv = clipspace_to_uv(shadow_pos.xy);
@@ -448,6 +457,7 @@ inline void light_spot(in ShaderEntity light, in Surface surface, inout Lighting
 				light_color *= shadow_2D_feathered(light, shadow_pos.z, shadow_uv.xy, 0, -1.0);
 			}
 		}
+		}
 
 		if (!any(light_color))
 			return; // light color lost after shadow
@@ -463,7 +473,7 @@ inline void light_spot(in ShaderEntity light, in Surface surface, inout Lighting
 		half4 mask = bindless_textures_half4[descriptor_index(maskTex)].SampleLevel(sampler_linear_clamp, shadow_uv, 0);
 		light_color *= mask.rgb * mask.a;
 	}
-	
+
 	light_color *= attenuation_spotlight(dist2, range, range2, spot_factor, light.GetAngleScale(), light.GetAngleOffset());
 		
 	lighting.direct.diffuse = mad(light_color, BRDF_GetDiffuse(surface, surface_to_light), lighting.direct.diffuse);

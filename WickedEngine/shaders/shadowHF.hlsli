@@ -308,7 +308,7 @@ static const float2 gg_feather_taps[8] =
 	float2( 0.0f, -1.0f),
 };
 
-inline half3 shadow_2D_feathered(in ShaderEntity light, in float z, in float2 shadow_uv, in uint cascade, in float camera_distance)
+inline half3 shadow_2D_feathered(in ShaderEntity light, in float z, in float2 shadow_uv, in uint cascade, in float camera_distance, in float feather_scale = 0)
 {
 	shadow_uv.x += cascade;
 	shadow_uv = mad(shadow_uv, light.shadowAtlasMulAdd.xy, light.shadowAtlasMulAdd.zw);
@@ -323,7 +323,9 @@ inline half3 shadow_2D_feathered(in ShaderEntity light, in float z, in float2 sh
 	interp.zw = 1 - interp.xy;
 	interp = interp.zxzx * interp.wwyy;
 
-	const float scaleFactor = 65536.0 / (cascade + 1u); // feather widens per cascade (DX11 constant, D32-scale)
+	// feather widens per cascade (DX11 constant, D32-scale). feather_scale > 0 overrides it - the cube-face spot passes its
+	// FACE index as 'cascade' (the slices sit side by side like cascades) but wants the spot's unwidened 65536 on every face.
+	const float scaleFactor = feather_scale > 0 ? feather_scale : 65536.0 / (cascade + 1u);
 	// GGMAX 2.07f: the distance-stepped tap count is the DX11 DIRECTIONAL formula. DX11's
 	// SPOT path (shadowCascadeSpot) used a FIXED 9-tap kernel — no stepping. Applying the
 	// stepping to spots (2.07e) created visible brightness DIVIDES along iso-camera-distance
@@ -369,6 +371,17 @@ inline half3 shadow_cube(in ShaderEntity light, in float3 Lunnormalized, min16ui
 	shadow_uv.x += uv_slice.z;
 	shadow_uv = mad(shadow_uv, light.shadowAtlasMulAdd.xy, light.shadowAtlasMulAdd.zw);
 	return sample_shadow(shadow_uv, remapped_distance, shadow_border_clamp(light, uv_slice.z), light.GetRadius(), pixel);
+}
+
+// GGMAX 2026-12-09 EXPERIMENT (gg_spot_cube_shadow_deg): a wide SPOT whose shadow was drawn into world-aligned cube faces. The
+// face is picked exactly as shadow_cube does, but the compare is the SPOT's own feathered gather (fixed 8 taps, 65536 feather,
+// per-face border clamp) with NO 0.989 distance cushion - that cushion is a hard 1.1%-of-distance contact leak. remap_near /
+// remap_far come from the spot's second matrix slot (the spot's fp16 remap field holds its cone constants).
+inline half3 shadow_cube_spot(in ShaderEntity light, in float3 Lunnormalized, in float remap_near, in float remap_far)
+{
+	const float z = remap_near + remap_far / max(max(abs(Lunnormalized.x), abs(Lunnormalized.y)), abs(Lunnormalized.z));
+	const float3 uv_slice = cubemap_to_uv(-Lunnormalized);
+	return shadow_2D_feathered(light, z, uv_slice.xy, (uint)uv_slice.z, -1.0, 65536.0);
 }
 
 #else

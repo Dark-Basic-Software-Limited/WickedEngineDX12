@@ -163,12 +163,6 @@ namespace wi::renderer
 	// The far plane is already the light range. A/B: harness SET_SHADOW_RES spotnear <value>. Default -0.01 (range / 100) since
 	// 2026-12-09 for Lee's manual test; stock / DX11 = 0.1.
 	extern float gg_spot_shadow_near;
-	// GGMAX 2026-12-09 EXPERIMENT: spots whose FULL cone is wider than this many degrees draw their shadow into world-aligned cube
-	// faces (face = spot setting * gg_spot_cube_face_scale) with the spot's feathered compare. 0 = off (stock single map).
-	// 2026-12-09 TEST DEFAULT = 120 for Lee's manual check (stock / DX11 = 0).
-	// A/B: harness SET_SHADOW_RES spotcube <deg> / spotcubeface <scale>.
-	extern float gg_spot_cube_shadow_deg;
-	extern float gg_spot_cube_face_scale;
 	// GGMAX BR-0062: true (default) = SPOT / RECT / POINT shadow maps are drawn with depth clip ON (the DX11 fork's state);
 	// false = depth clip off like the sun (pre-BR-0062, A/B only, harness SET_SHADOW_LOCALCLIP). The sun is never changed.
 	extern bool gg_local_shadow_depthclip;

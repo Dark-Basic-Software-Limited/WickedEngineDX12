@@ -21,7 +21,8 @@ IF NOT DEFINED GG_VSDEV (
 call "%GG_VSDEV%" -arch=amd64 >nul 2>&1
 echo Building WickedEngine_Windows %CONFIG% x64...
 msbuild "D:\max\WickedEngineDX12\WickedEngine.sln" /p:Configuration=%CONFIG% /p:Platform=x64 /t:WickedEngine_Windows /m /verbosity:minimal
-IF ERRORLEVEL 1 (
+REM GGMAX 2026-12-09: NOT "IF ERRORLEVEL 1" (= ">= 1") - a crashed msbuild exits NEGATIVE and was reported as success
+IF NOT "%ERRORLEVEL%"=="0" (
     echo BUILD FAILED
     exit /b 1
 ) ELSE (

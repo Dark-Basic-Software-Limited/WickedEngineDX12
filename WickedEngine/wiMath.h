@@ -17,6 +17,11 @@
 #include <DirectXMath.h>
 #include <DirectXPackedVector.h>
 #include <DirectXCollision.h>
+// GGMAX 2026-12-09: DirectXMath 3.20 (the Windows SDK as serviced by the VS 18 update) renamed DirectX::Internal to
+// DirectX::MathInternal, and wiScene.cpp calls DirectX::Internal::PointOnLineSegmentNearestPoint (C3083/C2039). This lets
+// the old name reach the new namespace; qualified lookup only follows the using-directive when the name is not declared in
+// Internal itself, so an older SDK (or the bundled 3.13 below) that still declares it there is unaffected.
+namespace DirectX { namespace MathInternal {} namespace Internal { using namespace MathInternal; } }
 #else
 // In this case, DirectXMath is coming from supplied source code
 //	On platforms that don't have Windows SDK, the source code for DirectXMath is provided

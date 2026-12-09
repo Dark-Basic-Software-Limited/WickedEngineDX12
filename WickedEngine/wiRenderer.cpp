@@ -4116,7 +4116,9 @@ struct SHCAM
 // receiver's own compare (engine: feathered gather; GG terrain/trees/grass: its stock sample_shadow). 0 = off = stock.
 // The cube-face experiment before this (17c05d6f, reverted 00e11a42) used WORLD-aligned 839-px faces switched on at 120 deg,
 // which were coarser than the single map below ~135 deg and moved acne onto a box: hence light-aligned, finer, and >= 140.
-float gg_spot_rim_shadow_deg = 0.0f;
+// TEST DEFAULT 2026-12-09 (Lee's manual check; keep or revert = set back to 0.0f): spots WIDER than 130 deg use the rim maps,
+// so Lee's 140 "sweet spot" lights get them too (SPOT2: rim == stock at 100-130 within noise, cleaner from 140: 1,358 -> 318).
+float gg_spot_rim_shadow_deg = 130.0f;
 float gg_spot_rim_face_scale = 0.577f;
 // The spot shadow near plane (gg_spot_shadow_near: > 0 absolute, < 0 fraction of the range), shared by the single map and the
 // rim maps so they store the same depths and the same feather.

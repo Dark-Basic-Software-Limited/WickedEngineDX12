@@ -4091,7 +4091,9 @@ struct SHCAM
 // (a 1.1%-of-distance contact leak). Faces the cone cannot reach are neither drawn nor sampled (the strip still reserves 6).
 // Face size = spot setting * gg_spot_cube_face_scale (0.41: six faces cost the same atlas area as the square map).
 // 0 = off = stock (one perspective map, DX11). A/B: harness SET_SHADOW_RES spotcube <deg> / spotcubeface <scale>.
-float gg_spot_cube_shadow_deg = 0.0f;
+// 2026-12-09 TEST DEFAULT for Lee's manual check: 120 (every spot wider than 120 deg uses cube faces). Measured in SPOT2
+// (light 538 at 170, DS -0.5): floor glow at the slab base -89%, box acne equal but moved, no seams. Stock = 0.0f.
+float gg_spot_cube_shadow_deg = 120.0f;
 float gg_spot_cube_face_scale = 0.41f;
 // The spot shadow near plane (gg_spot_shadow_near: > 0 absolute, < 0 fraction of the range), shared by the perspective map
 // and the cube-face experiment so both see the same depth feather.

@@ -1444,6 +1444,9 @@ namespace wi::scene
 			VISUALIZER = 1 << 2,
 			LIGHTMAPONLY_STATIC = 1 << 3,
 			VOLUMETRICCLOUDS = 1 << 4,
+			// GGMAX 2026-12-08 (Lee): this light's shadow map draws every OPAQUE caster with both faces (cull NONE), so a
+			// single-sided / thin wall seen from behind still blocks it. High bit, clear of upstream's range. Serialized in _flags.
+			GG_DOUBLESIDED_SHADOW = 1 << 16,
 		};
 		uint32_t _flags = EMPTY;
 
@@ -1495,6 +1498,8 @@ namespace wi::scene
 		constexpr bool IsVisualizerEnabled() const { return _flags & VISUALIZER; }
 		constexpr bool IsStatic() const { return _flags & LIGHTMAPONLY_STATIC; }
 		constexpr bool IsVolumetricCloudsEnabled() const { return _flags & VOLUMETRICCLOUDS; }
+		constexpr void SetDoubleSidedShadow(bool value) { if (value) { _flags |= GG_DOUBLESIDED_SHADOW; } else { _flags &= ~GG_DOUBLESIDED_SHADOW; } }
+		constexpr bool IsDoubleSidedShadow() const { return _flags & GG_DOUBLESIDED_SHADOW; }
 		constexpr bool IsInactive() const { return intensity < 0.0001f || range < 0.0001f; }
 
 		constexpr float GetRange() const

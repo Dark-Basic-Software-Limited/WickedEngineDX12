@@ -568,7 +568,7 @@ static uint64_t localShadowDecisionFrame = ~0ull;   // frame the Phase 2 decisio
 // light's DIRECTION and CONE ANGLE too. Without them, editing Spotlight Radius (or rotating
 // a spot in place) changed the projection while the cache kept serving the map rendered with
 // the old cone: shadows landed where they shouldn't until any move re-keyed the position.
-struct LocalShadowSlot { wi::ecs::Entity ent = wi::ecs::INVALID_ENTITY; int rx = 0, ry = 0, rw = 0, rh = 0; XMFLOAT3 pos = {}; float range = 0; XMFLOAT3 dir = {}; float cone = 0; XMFLOAT4 rot = {}; float length = 0, height = 0; int type = -1; }; // BR-0034: rot/size/type too
+struct LocalShadowSlot { wi::ecs::Entity ent = wi::ecs::INVALID_ENTITY; int rx = 0, ry = 0, rw = 0, rh = 0; XMFLOAT3 pos = {}; float range = 0; XMFLOAT3 dir = {}; float cone = 0; XMFLOAT4 rot = {}; float length = 0, height = 0; int type = -1; bool ds = false; }; // BR-0034: rot/size/type too; 2026-12-08: ds = double-sided shadow flag
 static wi::vector<LocalShadowSlot> localShadowCache; // last-rendered granted layout (sorted by Entity)
 static uint32_t localShadowCacheAtlasW = 0, localShadowCacheAtlasH = 0;
 // ★★★ GGMAX BR-0034: PER-LIGHT layout invalidation + STICKY atlas places.
@@ -4552,6 +4552,14 @@ std::atomic<unsigned int> gg_dbg_spot_shadow_passes{ 0 };		// CUMULATIVE: spot s
 std::atomic<unsigned int> gg_dbg_spot_shadow_casters{ 0 };		// CUMULATIVE: casters queued into spot shadow passes (opaque + transparent)
 std::atomic<unsigned int> gg_dbg_spot_shadow_sphererejects{ 0 };	// CUMULATIVE: frustum-passing casters outside the 1.5x range sphere
 																// (counted in both arms; with the cull off they are still queued)
+// GGMAX 2026-12-08 (Lee): per-light DOUBLE-SIDED SHADOWS (LightComponent::GG_DOUBLESIDED_SHADOW, GG light panel tickbox, default off).
+// Set by DrawShadowmaps around the OPAQUE RenderMeshes call of a SPOT / RECT / POINT light that has the flag (same thread, so
+// thread_local, like gg_shadow_local_clip): RenderMeshes then picks cull NONE for every caster, so a single-sided / thin wall
+// whose back faces the light still blocks it (default = the material's cull: back faces are not drawn into the shadow map).
+// Opaque only: transparent casters keep their own cull (a forced double-sided transparent would tint its shadow twice).
+static thread_local bool gg_shadow_force_doublesided = false;
+bool gg_light_doublesided_shadows = true;	// A/B switch (harness SET_LIGHT_DSSHADOW_ENABLE 0|1): false = ignore the per-light flag
+std::atomic<unsigned int> gg_dbg_ds_shadow_passes{ 0 };	// CUMULATIVE: local light opaque shadow passes drawn with forced double-sided casters
 static uint32_t gg_SunShadowBiasLevel(int resolution)
 {
 	if (resolution <= 0 || resolution >= 1024) return 0;	// 1024 / 2048 (and off): stock DX11 numbers
@@ -4577,6 +4585,16 @@ static inline bool gg_ShadowLODOverrideFor(bool shadow_lod_override, const Objec
 // GGMAX BR-0044: the same twins for point-light cube shadows, relative to the cube default 256 (no leak there in either
 // engine): 256 and up stock, 128 -> slope / 2, 64 -> / 4, lower -> / 8. Set around the point light's RenderMeshes calls.
 bool gg_point_lowres_bias_enable = true;	// A/B switch (harness SET_SHADOW_RES pointbias 0|1): false = stock -4 slope at every resolution
+// GGMAX 2026-12-09 A/B (harness SET_SHADOW_RES spotbias 0-3): the SPOT / RECT shadow's slope bias level, 0 = stock -4 (DX11),
+// 1 / 2 / 3 = -2 / -1 / -0.5 (the BR-0040 twins). On D32 the -4 slope is unclamped: a caster the light sees at a grazing angle
+// is pushed back ~4 texels of its own depth run, so a wall's shadow leaks along the wall's base (Galaxy Network SPOT2, light 538).
+uint32_t gg_spot_shadow_bias_level = 0;
+// GGMAX 2026-12-09 (Lee, Galaxy Network SPOT2): the slope level a SPOT / RECT light with the per-light Double-Sided Shadows
+// flag uses for its opaque casters (A/B: harness SET_SHADOW_RES dsbias 0-3). Measured at Lee's pose (light 538, 2048 rect,
+// wall met at 11.6 deg): the leak at the wall's base fell 174 -> 114 -> 58 -> 23 over levels 0-3, and four other views of the
+// light showed only a trimmed highlight tip on a grazing-lit pipe at level 3. The flag is DX12-only (DX11 culled the back faces
+// and had no per-light switch), so no DX11 light changes; unticked lights keep DX11's -4. Point lights are NOT changed yet.
+uint32_t gg_ds_shadow_bias_level = 3;
 static uint32_t gg_PointShadowBiasLevel(int resolution)
 {
 	if (resolution <= 0 || resolution >= 256) return 0;
@@ -4918,7 +4936,7 @@ void RenderMeshes(
 
 					variant.bits.shadertype = ggShaderType;
 					variant.bits.blendmode = ggStockCustom ? (uint32_t)BLENDMODE_OPAQUE : material.GetBlendMode();
-					variant.bits.cullmode = (ggStockCustom || mesh.IsDoubleSided() || material.IsDoubleSided() || (shadowRendering && mesh.IsDoubleSidedShadow())) ? (uint32_t)CullMode::NONE : (uint32_t)CullMode::BACK;
+					variant.bits.cullmode = (ggStockCustom || mesh.IsDoubleSided() || material.IsDoubleSided() || (shadowRendering && (mesh.IsDoubleSidedShadow() || gg_shadow_force_doublesided))) ? (uint32_t)CullMode::NONE : (uint32_t)CullMode::BACK; // GGMAX 2026-12-08: + per-light double-sided shadows
 					variant.bits.tessellation = ggTessellation;
 					variant.bits.alphatest = material.IsAlphaTestEnabled() || forceAlphaTestForDithering;
 					variant.bits.sample_count = renderpass_info.sample_count;
@@ -6415,6 +6433,7 @@ void UpdateVisibility(Visibility& vis)
 				s.pos = L.position; s.range = L.GetRange();
 				s.dir = L.direction; s.cone = L.outerConeAngle; // 2.07c: rotation/cone edits must invalidate
 				s.rot = L.rotation; s.length = L.length; s.height = L.height; s.type = (int)lt; // BR-0034: roll / rect size / type feed the shadow camera
+				s.ds = gg_light_doublesided_shadows && L.IsDoubleSidedShadow(); // GGMAX 2026-12-08: ticking Double-Sided Shadows must re-render the map
 				cur.push_back(s);
 			}
 			std::sort(cur.begin(), cur.end(),
@@ -6480,7 +6499,7 @@ void UpdateVisibility(Visibility& vis)
 							|| a.pos.x != b.pos.x || a.pos.y != b.pos.y || a.pos.z != b.pos.z || a.range != b.range
 							|| a.dir.x != b.dir.x || a.dir.y != b.dir.y || a.dir.z != b.dir.z || a.cone != b.cone
 							|| a.rot.x != b.rot.x || a.rot.y != b.rot.y || a.rot.z != b.rot.z || a.rot.w != b.rot.w
-							|| a.length != b.length || a.height != b.height || a.type != b.type);
+							|| a.length != b.length || a.height != b.height || a.type != b.type || a.ds != b.ds);
 					}
 					if (!same)
 						ggLayoutDirty.push_back(a.ent);
@@ -10349,8 +10368,22 @@ void DrawShadowmaps(
 				renderQueue.sort_opaque();
 				renderQueue_transparent.sort_transparent();
 				gg_shadow_local_clip = gg_local_shadow_depthclip; // GGMAX BR-0062: depth clip ON for local light shadows (DX11 parity)
+				gg_shadow_force_doublesided = gg_light_doublesided_shadows && light.IsDoubleSidedShadow(); // GGMAX 2026-12-08: per-light, opaque only
+				if (gg_shadow_force_doublesided && !renderQueue.empty())
+					gg_dbg_ds_shadow_passes.fetch_add(1, std::memory_order_relaxed);
+				{
+					// GGMAX 2026-12-09: a light with Double-Sided Shadows ticked also draws its OPAQUE casters on the tight
+					// slope twin (gg_ds_shadow_bias_level, default 3 = -0.5) - see gg_ds_shadow_bias_level. Other lights and
+					// transparent casters keep the A/B level (0 = stock -4, DX11).
+					const uint32_t gg_ab = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
+					const uint32_t gg_ds = gg_ds_shadow_bias_level > 3 ? 3u : gg_ds_shadow_bias_level;
+					gg_sun_shadow_bias_level = (gg_shadow_force_doublesided && gg_ds > gg_ab) ? gg_ds : gg_ab;
+				}
 				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd);
+				gg_shadow_force_doublesided = false;
+				gg_sun_shadow_bias_level = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
 				RenderMeshes(vis, renderQueue_transparent, RENDERPASS_SHADOW, FILTER_TRANSPARENT | FILTER_WATER, cmd);
+				gg_sun_shadow_bias_level = 0;
 				gg_shadow_local_clip = false;
 			}
 
@@ -10522,7 +10555,11 @@ void DrawShadowmaps(
 				// (DX11's cube array always drew the full setting) - those were the worst leaks.
 				gg_sun_shadow_bias_level = !gg_point_lowres_bias_enable ? 0u : gg_PointShadowBiasLevel(int(shadow_rect.h));
 				gg_shadow_local_clip = gg_local_shadow_depthclip; // GGMAX BR-0062: depth clip ON for local light shadows (DX11 parity)
+				gg_shadow_force_doublesided = gg_light_doublesided_shadows && light.IsDoubleSidedShadow(); // GGMAX 2026-12-08: per-light, opaque only
+				if (gg_shadow_force_doublesided && !renderQueue.empty())
+					gg_dbg_ds_shadow_passes.fetch_add(1, std::memory_order_relaxed);
 				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, camera_count);
+				gg_shadow_force_doublesided = false;
 				RenderMeshes(vis, renderQueue_transparent, RENDERPASS_SHADOW, FILTER_TRANSPARENT | FILTER_WATER, cmd, 0, camera_count);
 				gg_sun_shadow_bias_level = 0;
 				gg_shadow_local_clip = false;

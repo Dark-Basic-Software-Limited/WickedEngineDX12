@@ -37,6 +37,20 @@ void AppendEntity_Transparent(uint entityIndex)
 	InterlockedOr(tile_transparent[bucket_index], 1u << bucket_place);
 }
 
+#ifdef DEBUG_TILEDLIGHTCULLING
+// GGMAX 2026-12-09: the bits of bucket [bucketFirst, bucketFirst + 32) that fall inside the entity range [first, end).
+inline uint gg_bucket_range_mask(uint first, uint end, uint bucketFirst)
+{
+	if (end <= bucketFirst || first >= bucketFirst + 32 || first >= end)
+		return 0;
+	const uint lo = max(first, bucketFirst) - bucketFirst;
+	const uint hi = min(end, bucketFirst + 32) - bucketFirst; // exclusive, 1..32
+	const uint hiMask = hi >= 32 ? 0xFFFFFFFFu : ((1u << hi) - 1u);
+	const uint loMask = ~((1u << lo) - 1u);
+	return hiMask & loMask;
+}
+#endif // DEBUG_TILEDLIGHTCULLING
+
 inline uint ConstructEntityMask(in float depthRangeMin, in float depthRangeRecip, in Sphere bounds)
 {
 	// We create a entity mask to decide if the entity is really touching something
@@ -247,8 +261,19 @@ void main(uint3 Gid : SV_GroupID, uint3 DTid : SV_DispatchThreadID, uint3 GTid :
 		float3 positionVS = mul(GetCamera().view, float4(entity.position, 1)).xyz;
 		float3 directionVS = mul((float3x3)GetCamera().view, entity.GetDirection());
 		// Construct a tight fitting sphere around the spotlight cone:
-		const float r = entity.GetRange() * 0.5f / (entity.GetConeAngleCos() * entity.GetConeAngleCos());
+		const float range = entity.GetRange();
+		const float coneCos = entity.GetConeAngleCos();
+		const float r = range * 0.5f / (coneCos * coneCos);
 		Sphere sphere = { positionVS - directionVS * r, r };
+		// GGMAX 2026-12-09: past a 45 deg half-angle that sphere is BIGGER than the plain range sphere round the light (GG's
+		// Spotlight Radius 170 = 85 deg: r = 65.8 x range), so a wide spot landed in nearly every tile in front of it and was
+		// always 'seen' (BR-0034). Both bound the lit volume (lighting returns at dist2 > range2), so take the smaller.
+		// Narrow cones keep the cone sphere. OPTION_BIT_GG_SPOT_CULL_STOCK = the stock sphere (A/B, SET_SPOTCULL 0).
+		if (r > range && (GetFrame().options & OPTION_BIT_GG_SPOT_CULL_STOCK) == 0)
+		{
+			sphere.c = positionVS;
+			sphere.r = range;
+		}
 		if (SphereInsideFrustum(sphere, GroupFrustum, nearClipVS, maxDepthVS))
 		{
 			AppendEntity_Transparent(i);
@@ -435,6 +460,51 @@ void main(uint3 Gid : SV_GroupID, uint3 DTid : SV_DispatchThreadID, uint3 GTid :
 	{
 		lightSeen[SHADER_ENTITY_TILE_BUCKET_COUNT] = 1;
 	}
+
+#ifdef DEBUG_TILEDLIGHTCULLING
+	// GGMAX 2026-12-09: numeric tile stats for the harness (GET_TILESTATS) - the heatmap below only shows colours. Debug
+	// variant only, so the production culling pays nothing. One thread per tile; tile_opaque/transparent are final here.
+	if (groupIndex == 0)
+	{
+		const uint spotFirst = spotlights().item_offset();
+		const uint spotEnd = spotFirst + spotlights().item_count();
+		const uint lightEnd = max(max(spotEnd,
+			pointlights().item_offset() + pointlights().item_count()),
+			rectlights().item_offset() + rectlights().item_count());
+		uint spotO = 0;
+		uint spotT = 0;
+		uint lightO = 0;
+		for (uint b = 0; b < SHADER_ENTITY_TILE_BUCKET_COUNT; ++b)
+		{
+			const uint bucketFirst = b * 32;
+			const uint spotMask = gg_bucket_range_mask(spotFirst, spotEnd, bucketFirst);
+			uint lightMask = gg_bucket_range_mask(spotFirst, lightEnd, bucketFirst);
+			spotO += countbits(tile_opaque[b] & spotMask);
+			spotT += countbits(tile_transparent[b] & spotMask);
+			lightO += countbits(tile_opaque[b] & lightMask);
+			uint perSlot = tile_opaque[b] & lightMask;
+			while (perSlot != 0)
+			{
+				const uint bit = firstbitlow(perSlot);
+				perSlot &= perSlot - 1;
+				InterlockedAdd(lightSeen[GG_TILESTAT_PERSLOT_OFFSET + bucketFirst + bit], 1);
+			}
+		}
+		InterlockedAdd(lightSeen[GG_TILESTAT_OFFSET + GG_TILESTAT_SPOT_OPAQUE], spotO);
+		InterlockedAdd(lightSeen[GG_TILESTAT_OFFSET + GG_TILESTAT_SPOT_TRANSPARENT], spotT);
+		InterlockedAdd(lightSeen[GG_TILESTAT_OFFSET + GG_TILESTAT_LIGHT_OPAQUE], lightO);
+		if (spotO != 0)
+		{
+			InterlockedAdd(lightSeen[GG_TILESTAT_OFFSET + GG_TILESTAT_TILES_WITH_SPOT], 1);
+		}
+		InterlockedMax(lightSeen[GG_TILESTAT_OFFSET + GG_TILESTAT_MAX_LIGHTS], lightO);
+		InterlockedAdd(lightSeen[GG_TILESTAT_OFFSET + GG_TILESTAT_TILES], 1);
+		if (Gid.x == 0 && Gid.y == 0)
+		{
+			lightSeen[GG_TILESTAT_OFFSET + GG_TILESTAT_MARKER] = 1;
+		}
+	}
+#endif // DEBUG_TILEDLIGHTCULLING
 
 #ifdef DEBUG_TILEDLIGHTCULLING
 	for (uint granularity = 0; granularity < TILED_CULLING_GRANULARITY * TILED_CULLING_GRANULARITY; ++granularity)

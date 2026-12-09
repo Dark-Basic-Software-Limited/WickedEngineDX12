@@ -1176,6 +1176,20 @@ static const float CAPSULE_SHADOW_BOLDEN = 1.1f; // multiplier for capsule shado
 
 static const uint SHADER_ENTITY_COUNT = 256;
 static const uint SHADER_ENTITY_TILE_BUCKET_COUNT = SHADER_ENTITY_COUNT / 32;
+// GGMAX 2026-12-09: tiled light culling stats, appended to the BR-0034 light-seen buffer after its bits and its sentinel.
+// Written by the DEBUG culling variants only (= while the harness TILE_DEBUG overlay is on), read back by
+// wi::renderer::GetTileLightStats. Sums are over every tile of the main view, for that frame.
+static const uint GG_TILESTAT_SPOT_OPAQUE = 0;       // sum over tiles of spot lights in the tile's OPAQUE list
+static const uint GG_TILESTAT_SPOT_TRANSPARENT = 1;  // sum over tiles of spot lights in the tile's TRANSPARENT list
+static const uint GG_TILESTAT_LIGHT_OPAQUE = 2;      // sum over tiles of spot + point + rect lights in the OPAQUE list
+static const uint GG_TILESTAT_TILES_WITH_SPOT = 3;   // tiles whose OPAQUE list holds at least one spot light
+static const uint GG_TILESTAT_MAX_LIGHTS = 4;        // the largest OPAQUE spot + point + rect count of any one tile
+static const uint GG_TILESTAT_TILES = 5;             // tiles dispatched
+static const uint GG_TILESTAT_MARKER = 6;            // 1 = the debug variant wrote this block
+static const uint GG_TILESTAT_COUNT = 8;
+static const uint GG_TILESTAT_OFFSET = SHADER_ENTITY_TILE_BUCKET_COUNT + 1;                // after the bits + the sentinel
+static const uint GG_TILESTAT_PERSLOT_OFFSET = GG_TILESTAT_OFFSET + GG_TILESTAT_COUNT;     // + one OPAQUE tile count per entity slot
+static const uint GG_LIGHTSEEN_BUFFER_UINTS = GG_TILESTAT_PERSLOT_OFFSET + SHADER_ENTITY_COUNT;
 
 struct ShaderEntityIterator
 {
@@ -1310,6 +1324,10 @@ enum FRAME_OPTIONS
 	// GGMAX 3.114: fog optical depth over the distance PAST fog.start only - DX11 GG's curve (fogHF.hlsli
 	// GetFogAmount). Off = the stock curve. Frame-wide, so the game's custom draws mirror it exactly.
 	OPTION_BIT_GG_DX11_FOG_CURVE = 1 << 27,
+	// GGMAX 2026-12-09: A/B only - SET = the stock spot culling sphere in lightCullingCS (range*0.5/cos^2 around the cone,
+	// which outgrows the plain range sphere past a 45 deg half-angle). Clear (default) = the smaller of that and the range
+	// sphere. Bits 23-25 are taken by the game's PBR ShaderInterop copy (snow/dust/rain) - do not reuse them.
+	OPTION_BIT_GG_SPOT_CULL_STOCK = 1 << 26,
 };
 
 // ---------- Common Constant buffers: -----------------

@@ -330,6 +330,10 @@ bool gg_tonemap_gamma22 = true;
 // GGMAX 3.114: OPTION_BIT_GG_DX11_FOG_CURVE (fogHF.hlsli GetFogAmount). The default fog start of a
 // GameGuru level is 40000 (visuals_resetvalues), so this changes the distant haze on most levels.
 bool gg_dx11_fog_curve = true;
+// GGMAX 2026-12-09: true (default) = a wide spot's tile culling sphere is the smaller of the cone sphere and the range sphere
+// (lightCullingCS); false = the stock cone sphere, which past a 45 deg half-angle is bigger than the range sphere (A/B only,
+// harness SET_SPOTCULL). Rides OPTION_BIT_GG_SPOT_CULL_STOCK.
+bool gg_spot_cull_tight = true;
 // GGMAX 3.126: MiniEngine's MSAO tolerances are absolute in depth NORMALISED BY zFar (upsample: |dz|/zFar
 // against 1e-7 and a 1e-3 noise filter; blur: zFar/z deltas against a pixel-sized StepSize), tuned for a
 // ~100 m far plane. GameGuru levels run zFar = 500000 inches (12.7 km), so a railing 1-2 m in front of a
@@ -620,6 +624,11 @@ static GGLightSeenSnap ggLightSeenSnap[GraphicsDevice::GetBufferCount()];
 static wi::unordered_map<wi::ecs::Entity, uint64_t> ggLightLastSeen; // light -> last feedback frame it was seen
 static wi::vector<wi::ecs::Entity> ggLightTested;    // lights the latest used feedback tested (sorted)
 static uint64_t ggLightSeenFeedbackFrame = ~0ull;     // frame of the latest feedback used
+// GGMAX 2026-12-09: the latest tile light stats the DEBUG culling variant wrote after the seen bits (GetTileLightStats).
+static std::mutex ggTileStatsLock;
+static uint32_t ggTileStats[GG_TILESTAT_COUNT] = {};
+static wi::vector<std::pair<wi::ecs::Entity, uint32_t>> ggTileStatsPerLight; // local light -> OPAQUE tiles it is listed in
+static uint64_t ggTileStatsFrame = ~0ull;             // frame those stats were culled on
 static wi::vector<wi::ecs::Entity> ggUnseenStale;    // re-renders skipped while unseen -> render when seen
 static uint32_t gg_unseenSkippedTotal = 0;           // instrument: re-renders skipped (since startup)
 static uint32_t gg_unseenRevealTotal = 0;            // instrument: catch-up renders on being seen again
@@ -3258,7 +3267,7 @@ void LoadBuffers()
 		// GGMAX BR-0034 part A: light-seen bits (one uint per tile bucket) + per-frame readbacks.
 		GPUBufferDesc sd;
 		sd.stride = sizeof(uint);
-		sd.size = sizeof(uint) * (SHADER_ENTITY_TILE_BUCKET_COUNT + 1); // + the shader's "I ran" sentinel
+		sd.size = sizeof(uint) * GG_LIGHTSEEN_BUFFER_UINTS; // bits + the shader's "I ran" sentinel + the debug tile stats
 		sd.usage = Usage::DEFAULT;
 		sd.bind_flags = BindFlag::UNORDERED_ACCESS;
 		sd.misc_flags = ResourceMiscFlag::BUFFER_STRUCTURED;
@@ -6923,6 +6932,10 @@ void UpdatePerFrameData(
 	{
 		frameCB.options |= OPTION_BIT_GG_DX11_FOG_CURVE; // GGMAX 3.114
 	}
+	if (!gg_spot_cull_tight)
+	{
+		frameCB.options |= OPTION_BIT_GG_SPOT_CULL_STOCK; // GGMAX 2026-12-09 (A/B only)
+	}
 	// GGMAX 3.33: tell the shader whether the transparent shadow atlas is real. When it is not,
 	// the fetch samples white and multiplies by 1 - pure waste, 16 times per light per pixel.
 	if (gg_transparent_shadows)
@@ -7323,6 +7336,25 @@ void UpdatePerFrameData(
 		GGLightSeenSnap* ggSeenSnapW = ggSeenRecord ? &ggLightSeenSnap[device->GetBufferIndex()] : nullptr;
 		if (ggSeenSnapW != nullptr)
 		{
+			// GGMAX 2026-12-09: before this frame overwrites the slot map, take in the debug tile stats the main culling wrote
+			// GetBufferCount() frames ago into this buffer index (its GPU work is complete - the seen feedback's premise).
+			{
+				const uint32_t* ggStatBits = (const uint32_t*)ggLightSeenReadback[device->GetBufferIndex()].mapped_data;
+				if (ggSeenSnapW->dispatched && ggSeenSnapW->scene == vis.scene && ggStatBits != nullptr
+					&& ggStatBits[SHADER_ENTITY_TILE_BUCKET_COUNT] == 1u && ggStatBits[GG_TILESTAT_OFFSET + GG_TILESTAT_MARKER] == 1u)
+				{
+					std::scoped_lock ggStatLock(ggTileStatsLock);
+					for (uint32_t k = 0; k < GG_TILESTAT_COUNT; ++k)
+						ggTileStats[k] = ggStatBits[GG_TILESTAT_OFFSET + k];
+					ggTileStatsPerLight.clear();
+					for (uint32_t s = 0; s < SHADER_ENTITY_COUNT; ++s)
+					{
+						if (ggSeenSnapW->ent[s] != INVALID_ENTITY)
+							ggTileStatsPerLight.push_back(std::make_pair(ggSeenSnapW->ent[s], ggStatBits[GG_TILESTAT_PERSLOT_OFFSET + s]));
+					}
+					ggTileStatsFrame = ggSeenSnapW->frame;
+				}
+			}
 			ggSeenSnapW->frame = device->GetFrameCount();
 			ggSeenSnapW->dispatched = false;
 			ggSeenSnapW->scene = vis.scene;
@@ -9792,6 +9824,14 @@ void GetLocalShadowUnseenStats(uint32_t& unseenNow, uint32_t& skippedTotal, uint
 	revealTotal = gg_unseenRevealTotal;
 	staleNow = (uint32_t)ggUnseenStale.size();
 	feedbackAge = ggLightSeenFeedbackFrame == ~0ull ? -1 : (int)(device->GetFrameCount() - ggLightSeenFeedbackFrame);
+}
+uint64_t GetTileLightStats(uint32_t stats[GG_TILESTAT_COUNT], wi::vector<std::pair<wi::ecs::Entity, uint32_t>>& perLight)
+{
+	std::scoped_lock lck(ggTileStatsLock);
+	for (uint32_t k = 0; k < GG_TILESTAT_COUNT; ++k)
+		stats[k] = ggTileStats[k];
+	perLight = ggTileStatsPerLight;
+	return ggTileStatsFrame;
 }
 uint32_t GetLocalShadowFullClearTotal()
 {

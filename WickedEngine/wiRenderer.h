@@ -99,6 +99,9 @@ namespace wi::renderer
 	// GGMAX 2.10: DX11 product light falloff for punctual lights (energy*(1-d2/r2)^2, no 1/d2);
 	// game passes intensity in DX11 energy units (30) when this is on. setup.ini `lightfalloff=0`.
 	extern bool gg_dx11_light_falloff;
+	// GGMAX 2026-12-09: true (default) = a wide spot's tile culling sphere is min(cone sphere, range sphere); false = stock cone
+	// sphere (A/B only, harness SET_SPOTCULL).
+	extern bool gg_spot_cull_tight;
 	// GGMAX BR-0041: SDR tonemap output curve = DX11's pow(1/2.2) when true (default), stock sRGB when false.
 	// The game sets it every frame from the level's "sRGB Output" tick box (visuals.SRGBOutput).
 	extern bool gg_tonemap_gamma22;
@@ -1368,6 +1371,9 @@ namespace wi::renderer
 	void GetLocalShadowStats(int& granted, int& capped, int& rendered);
 	// GGMAX BR-0006: full local-shadow atlas clears (every cached local shadow re-rendered) since startup
 	uint32_t GetLocalShadowFullClearTotal();
+	// GGMAX 2026-12-09: the latest main-view tile light stats (GG_TILESTAT_* in ShaderInterop_Renderer.h) and each local light's
+	// OPAQUE tile count; returns the frame they were culled on (~0 = none yet). Only written while SetDebugLightCulling(true).
+	uint64_t GetTileLightStats(uint32_t stats[GG_TILESTAT_COUNT], wi::vector<std::pair<wi::ecs::Entity, uint32_t>>& perLight);
 	// GGMAX BR-0034: local shadow re-renders since startup, rects that kept their atlas place last pack, sticky fallbacks
 	void GetLocalShadowLayoutStats(uint32_t& renderedTotal, uint32_t& stickyKept, uint32_t& stickyFailTotal);
 	// GGMAX BR-0034 part A: granted cached lights unseen at the last decision, re-renders skipped while unseen (total),

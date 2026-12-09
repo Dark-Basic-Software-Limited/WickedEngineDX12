@@ -110,7 +110,11 @@ float4 main(VertexToPixel input) : SV_TARGET
 			half3 attenuation = attenuation_spotlight(dist2, range, range2, spot_factor, light.GetAngleScale(), light.GetAngleOffset());
 
 			[branch]
-			if (light.IsCastingShadow())
+			if (light.IsCastingShadow() && (light.GetFlags() & ENTITY_FLAG_LIGHT_SPOT_RIMSHADOW))
+			{
+				attenuation *= shadow_spot_rim(light, P, input.pos.xy); // GGMAX 2026-12-09: wide spot = centre + 4 rim maps (shadowHF.hlsli)
+			}
+			else if (light.IsCastingShadow())
 			{
 				float4 shadow_pos = mul(load_entitymatrix(light.GetMatrixIndex() + 0), float4(P, 1));
 				shadow_pos.xyz /= shadow_pos.w;

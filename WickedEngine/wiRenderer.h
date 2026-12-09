@@ -163,6 +163,14 @@ namespace wi::renderer
 	// The far plane is already the light range. A/B: harness SET_SHADOW_RES spotnear <value>. Default -0.01 (range / 100) since
 	// 2026-12-09 for Lee's manual test; stock / DX11 = 0.1.
 	extern float gg_spot_shadow_near;
+	// GGMAX 2026-12-09 (Lee: "I love the RIM idea"): a SPOT whose FULL cone is wider than this many degrees draws its shadow
+	// into a light-aligned centre map (90 deg, on the light's axis) + 4 rim maps (the forward halves of the 4 side faces),
+	// packed in one 3N x N strip, instead of ONE perspective map whose FOV = the cone. 0 = off = stock single map (DX11).
+	// A/B: harness SET_SHADOW_RES spotrim <deg> / spotrimface <scale>.
+	extern float gg_spot_rim_shadow_deg;
+	// Centre face size N = spot setting x this x the distance downscale (default 0.577 = 1/sqrt(3): the 3N x N strip costs the
+	// same atlas area as today's square map).
+	extern float gg_spot_rim_face_scale;
 	// GGMAX BR-0062: true (default) = SPOT / RECT / POINT shadow maps are drawn with depth clip ON (the DX11 fork's state);
 	// false = depth clip off like the sun (pre-BR-0062, A/B only, harness SET_SHADOW_LOCALCLIP). The sun is never changed.
 	extern bool gg_local_shadow_depthclip;

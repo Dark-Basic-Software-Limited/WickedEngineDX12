@@ -308,12 +308,10 @@ static const float2 gg_feather_taps[8] =
 	float2( 0.0f, -1.0f),
 };
 
-inline half3 shadow_2D_feathered(in ShaderEntity light, in float z, in float2 shadow_uv, in uint cascade, in float camera_distance)
+// GGMAX 2026-12-09: the body of shadow_2D_feathered, taking the ATLAS uv and its clamp rect directly so the wide-spot RIM maps
+// (whose tiles are not equal slices) share the exact same compare. shadow_2D_feathered is unchanged in behaviour.
+inline half3 gg_shadow_feathered_atlas(in float z, in float2 shadow_uv, in float4 uv_clamping, in uint cascade, in float camera_distance)
 {
-	shadow_uv.x += cascade;
-	shadow_uv = mad(shadow_uv, light.shadowAtlasMulAdd.xy, light.shadowAtlasMulAdd.zw);
-	const float4 uv_clamping = shadow_border_clamp(light, cascade);
-
 	Texture2D texture_shadowatlas_f = bindless_textures[descriptor_index(GetFrame().texture_shadowatlas_index)];
 
 	// Manual bilinear weights on the atlas-physical texel grid. Computed ONCE from the center
@@ -359,6 +357,66 @@ inline half3 shadow_2D_feathered(in ShaderEntity light, in float z, in float2 sh
 #endif // DISABLE_TRANSPARENT_SHADOWMAP
 
 	return shadow;
+}
+
+inline half3 shadow_2D_feathered(in ShaderEntity light, in float z, in float2 shadow_uv, in uint cascade, in float camera_distance)
+{
+	shadow_uv.x += cascade;
+	shadow_uv = mad(shadow_uv, light.shadowAtlasMulAdd.xy, light.shadowAtlasMulAdd.zw);
+	return gg_shadow_feathered_atlas(z, shadow_uv, shadow_border_clamp(light, cascade), cascade, camera_distance);
+}
+
+// GGMAX 2026-12-09 wide-spot RIM shadows (ENTITY_FLAG_LIGHT_SPOT_RIMSHADOW; C++ wiRenderer.cpp gg_spot_rim_shadow_deg and
+// CreateSpotRimShadowCams). The spot's strip holds 5 light-aligned maps: [centre 2/6][+X 1/6][-X 1/6][+U 1/6][-U 1/6] of its
+// width; their matrices are in slots +1..+5 (slot +0 stays the full-cone matrix). Pick: project through the CENTRE map (its view
+// x/y are the light's X/U, ndc = tan / GG_SPOT_RIM_EXPAND); inside |tan| <= 1 it is the centre map, otherwise the rim map of the
+// dominant light-space axis. Each map was drawn GG_SPOT_RIM_EXPAND wider than the region picked from it, so the gather near a
+// seam reads real depth; the clamp rect keeps every tap inside the chosen tile. Returns false = not covered (lit, like the
+// single map's is_saturated gate).
+inline bool gg_spot_rim_shadow_coords(in ShaderEntity light, in float3 P, out float2 atlas_uv, out float4 uv_clamping, out float z)
+{
+	const uint mi = light.GetMatrixIndex();
+	float4 c = mul(load_entitymatrix(mi + 1), float4(P, 1));
+	const float2 ndc = c.xy / c.w;
+	uint tile = 0;
+	[branch]
+	if (max(abs(ndc.x), abs(ndc.y)) * GG_SPOT_RIM_EXPAND > 1)
+	{
+		tile = abs(ndc.x) >= abs(ndc.y) ? (ndc.x > 0 ? 1u : 2u) : (ndc.y > 0 ? 3u : 4u);
+		c = mul(load_entitymatrix(mi + 1 + tile), float4(P, 1));
+	}
+	c.xyz /= c.w;
+	z = c.z;
+	const float2 uv = clipspace_to_uv(c.xy);
+	const float x0 = tile == 0 ? 0.0 : (tile + 1) / 6.0;
+	const float w = tile == 0 ? 2.0 / 6.0 : 1.0 / 6.0;
+	atlas_uv = mad(float2(mad(uv.x, w, x0), uv.y), light.shadowAtlasMulAdd.xy, light.shadowAtlasMulAdd.zw);
+	const float2 border_size = 0.75 * GetFrame().shadow_atlas_resolution_rcp;
+	uv_clamping.xy = mad(float2(x0, 0), light.shadowAtlasMulAdd.xy, light.shadowAtlasMulAdd.zw) + border_size;
+	uv_clamping.zw = mad(float2(x0 + w, 1), light.shadowAtlasMulAdd.xy, light.shadowAtlasMulAdd.zw) - border_size;
+	return c.w > 0 && is_saturated(uv);
+}
+// Engine receivers (lightingHF.hlsli light_spot): the spot's feathered compare (cascade 0 = feather 65536, fixed 8 taps).
+inline half3 shadow_spot_rim_feathered(in ShaderEntity light, in float3 P)
+{
+	float2 atlas_uv;
+	float4 uv_clamping;
+	float z;
+	[branch]
+	if (!gg_spot_rim_shadow_coords(light, P, atlas_uv, uv_clamping, z))
+		return 1;
+	return gg_shadow_feathered_atlas(z, atlas_uv, uv_clamping, 0, -1.0);
+}
+// GG terrain / trees / grass / water bake (GGTerrain PBR SpotLight): its stock compare, as its shadow_2D call does today.
+inline half3 shadow_spot_rim(in ShaderEntity light, in float3 P, min16uint2 pixel = 0)
+{
+	float2 atlas_uv;
+	float4 uv_clamping;
+	float z;
+	[branch]
+	if (!gg_spot_rim_shadow_coords(light, P, atlas_uv, uv_clamping, z))
+		return 1;
+	return sample_shadow(atlas_uv, z, uv_clamping, light.GetRadius(), pixel);
 }
 
 inline half3 shadow_cube(in ShaderEntity light, in float3 Lunnormalized, min16uint2 pixel = 0)

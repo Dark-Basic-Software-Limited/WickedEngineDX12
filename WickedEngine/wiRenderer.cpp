@@ -4081,7 +4081,83 @@ struct SHCAM
 		boundingfrustum.Transform(boundingfrustum, XMMatrixInverse(nullptr, V));
 		XMStoreFloat4(&boundingfrustum.Orientation, XMQuaternionNormalize(XMLoadFloat4(&boundingfrustum.Orientation)));
 	};
+	// GGMAX 2026-12-09 (wide-spot RIM shadows): an OFF-CENTRE reversed-Z perspective camera looking along 'to' with 'up',
+	// covering view.x/view.z in [tl, tr] and view.y/view.z in [tb, tt] (tan space). Same depth mapping as init()
+	// (XMMatrixPerspectiveFovLH(fov, aspect, far, near) == OffCenterLH(tan*far bounds, far, near)), so a map built here
+	// stores exactly the depths init() would for the same axis, near and far.
+	inline void init_offcenter(const XMFLOAT3& eyePos, XMVECTOR to, XMVECTOR up, float nearPlane, float farPlane, float tl, float tr, float tb, float tt)
+	{
+		const XMVECTOR E = XMLoadFloat3(&eyePos);
+		const XMMATRIX V = XMMatrixLookToLH(E, to, up);
+		const XMMATRIX P = XMMatrixPerspectiveOffCenterLH(tl * farPlane, tr * farPlane, tb * farPlane, tt * farPlane, farPlane, nearPlane);
+		view_projection = XMMatrixMultiply(V, P);
+		frustum.Create(view_projection);
+
+		BoundingFrustum::CreateFromMatrix(boundingfrustum, P);
+		std::swap(boundingfrustum.Near, boundingfrustum.Far);
+		boundingfrustum.Transform(boundingfrustum, XMMatrixInverse(nullptr, V));
+		XMStoreFloat4(&boundingfrustum.Orientation, XMQuaternionNormalize(XMLoadFloat4(&boundingfrustum.Orientation)));
+	};
 };
+// GGMAX 2026-12-09 (Lee: "I love the RIM idea" - for spots wider than ~140 deg): a SPOT whose FULL cone is wider than
+// gg_spot_rim_shadow_deg draws its shadow into FIVE perspective maps aligned to the light instead of ONE map whose FOV = the
+// cone (a 170-deg map's texel at the axis is 4.2x coarser per axis than a 140-deg map's - measured: the floor leak at the slab
+// base in Galaxy Network SPOT2 tracks that texel size exactly). The five maps are the light-space cube minus its back face:
+//   tile 0 = CENTRE: on the light's own axis, 90 deg (x GG_SPOT_RIM_EXPAND) - the same axis, near, far and depths as today's
+//            map, only its FOV is narrower, so everything within 45 deg of the axis is drawn exactly as now, just finer;
+//   tiles 1-4 = RIM: the +X / -X / +U / -U side faces, each cropped to its forward half (a cone of at most 170 deg never reaches
+//            the backward half), N/2 x N.
+// Packed as one 3N x N strip [centre N][+X N/2][-X N/2][+U N/2][-U N/2]; N = spot setting x gg_spot_rim_face_scale (0.577 =
+// the same atlas area as the square map) -> a flat ~1.7 mrad texel at any cone up to 170 vs 2.68 for today's map at 140 (the
+// last clean cone in SPOT2) and 11.2 at 170. Every seam sits 45 deg off the axis, never under the light. The strip SHAPE
+// (w == 3h) is the per-frame latch: only UpdateVisibility asks gg_SpotUsesRimShadow; the entity fill and the draw read the
+// shape of the rect it produced, so a cone or knob change can never leave the strip and its receiver disagreeing for a frame.
+// Kept from the spot path: near plane, slope bias (spot / Double-Sided levels), the 1.5x range caster sphere, and each
+// receiver's own compare (engine: feathered gather; GG terrain/trees/grass: its stock sample_shadow). 0 = off = stock.
+// The cube-face experiment before this (17c05d6f, reverted 00e11a42) used WORLD-aligned 839-px faces switched on at 120 deg,
+// which were coarser than the single map below ~135 deg and moved acne onto a box: hence light-aligned, finer, and >= 140.
+float gg_spot_rim_shadow_deg = 0.0f;
+float gg_spot_rim_face_scale = 0.577f;
+// The spot shadow near plane (gg_spot_shadow_near: > 0 absolute, < 0 fraction of the range), shared by the single map and the
+// rim maps so they store the same depths and the same feather.
+static float gg_SpotShadowNear(const LightComponent& light)
+{
+	const float gg_range = light.GetRange();
+	const float gg_near = gg_spot_shadow_near < 0 ? -gg_spot_shadow_near * gg_range : gg_spot_shadow_near;
+	return clamp(gg_near, 0.01f, gg_range * 0.5f);
+}
+// The ONLY place that decides rim vs single map (UpdateVisibility's rect sizing). Everything after reads the rect shape.
+static bool gg_SpotUsesRimShadow(const LightComponent& light)
+{
+	return gg_spot_rim_shadow_deg > 0.0f && light.type == LightComponent::SPOT && light.forced_shadow_resolution < 0
+		&& light.outerConeAngle * 2.0f > XMConvertToRadians(gg_spot_rim_shadow_deg);
+}
+// The latch: a SPOT's shadow rect is square unless UpdateVisibility made it a rim strip (3N x N).
+static inline bool gg_SpotRimRect(const LightComponent& light, const wi::rectpacker::Rect& r)
+{
+	return light.type == LightComponent::SPOT && r.h > 0 && r.w == r.h * 3;
+}
+// The five rim cameras, in tile order (see above). The light's frame is SHCAM::init's: forward F = rot(0,-1,0), U = rot(0,0,1),
+// X = U x F (XMMatrixLookToLH's x axis), so tile 0's view x/y are exactly today's spot map's. For the side faces LookToLH(to, up)
+// gives view.x = up x to: +X with up U -> -F, -X with up U -> +F, +U with up X -> +F, -U with up X -> -F; so the forward half
+// of every side face is a view.x half-range and its view.y spans [-t, t]. The shader's tile pick (shadowHF.hlsli
+// gg_spot_rim_shadow_coords) relies on this exact order and orientation.
+static void CreateSpotRimShadowCams(const LightComponent& light, SHCAM cams[5])
+{
+	const float t = GG_SPOT_RIM_EXPAND;
+	const float zn = gg_SpotShadowNear(light);
+	const float zf = std::max(1.0f, light.GetRange());
+	const XMMATRIX rot = XMMatrixRotationQuaternion(XMQuaternionNormalize(XMLoadFloat4(&light.rotation)));
+	const XMVECTOR F = XMVector3Normalize(XMVector3TransformNormal(XMVectorSet(0, -1, 0, 0), rot));
+	const XMVECTOR U0 = XMVector3TransformNormal(XMVectorSet(0, 0, 1, 0), rot);
+	const XMVECTOR X = XMVector3Normalize(XMVector3Cross(U0, F));
+	const XMVECTOR U = XMVector3Cross(F, X);
+	cams[0].init_offcenter(light.position, F, U, zn, zf, -t, t, -t, t);
+	cams[1].init_offcenter(light.position, X, U, zn, zf, -t, 0, -t, t);
+	cams[2].init_offcenter(light.position, -X, U, zn, zf, 0, t, -t, t);
+	cams[3].init_offcenter(light.position, U, X, zn, zf, 0, t, -t, t);
+	cams[4].init_offcenter(light.position, -U, X, zn, zf, -t, 0, -t, t);
+}
 inline void CreateSpotLightShadowCam(const LightComponent& light, SHCAM& shcam)
 {
 	if (light.type == LightComponent::RECTANGLE)
@@ -4100,10 +4176,7 @@ inline void CreateSpotLightShadowCam(const LightComponent& light, SHCAM& shcam)
 	{
 		// GGMAX 2026-12-09: near plane from gg_spot_shadow_near (stock 0.1; see its definition). Every spot shadow matrix -
 		// the render pass AND the receivers' - comes from this function, so they always agree.
-		const float gg_range = light.GetRange();
-		float gg_near = gg_spot_shadow_near < 0 ? -gg_spot_shadow_near * gg_range : gg_spot_shadow_near;
-		gg_near = clamp(gg_near, 0.01f, gg_range * 0.5f);
-		shcam.init(light.position, light.rotation, gg_near, gg_range, light.outerConeAngle * 2);
+		shcam.init(light.position, light.rotation, gg_SpotShadowNear(light), light.GetRange(), light.outerConeAngle * 2);
 	}
 }
 inline void CreateDirLightShadowCams(const LightComponent& light, CameraComponent camera, SHCAM* shcams, size_t shcam_count, const wi::rectpacker::Rect& shadow_rect, const Sphere* dedicated_shadows = nullptr, size_t dedicated_shadow_count = 0)
@@ -6170,6 +6243,14 @@ void UpdateVisibility(Visibility& vis)
 						rect.w = int(light.forced_shadow_resolution);
 						rect.h = int(light.forced_shadow_resolution);
 					}
+					else if (gg_SpotUsesRimShadow(light))
+					{
+						// GGMAX 2026-12-09: a wide spot as a RIM strip (see gg_spot_rim_shadow_deg). N even (the 4 rim tiles are N/2),
+						// strip = 3N x N. This is the only rim decision; the fill and the draw read the strip shape (gg_SpotRimRect).
+						const int gg_face = std::max(2, int(max_shadow_resolution_spot * gg_spot_rim_face_scale * amount) & ~1);
+						rect.w = gg_face * 3;
+						rect.h = gg_face;
+					}
 					else
 					{
 						// GGMAX 2.07: spot/rect lights size from the spot resolution knob, not the sun cascade knob
@@ -6285,6 +6366,8 @@ void UpdateVisibility(Visibility& vis)
 							d.slices = int(vis.scene->lights[dbg_li].cascade_distances.size() + vis.scene->character_dedicated_shadows.size());
 						else if (d.type == (int)LightComponent::POINT)
 							d.slices = 6;
+						else if (d.type == (int)LightComponent::SPOT && d.h > 0 && d.w == d.h * 3)
+							d.slices = 3; // GGMAX 2026-12-09 RIM strip: per = the N x N centre map (+ four N/2 x N rim maps)
 					}
 
 					// GGMAX 3.66: this used to be grow-only, and nothing anywhere made the atlas smaller. One
@@ -7642,7 +7725,10 @@ void UpdatePerFrameData(
 				shaderentity.shadowAtlasMulAdd.w = shadow_rect.y * atlas_dim_rcp.y;
 			}
 
-			shaderentity.SetIndices(matrixCounter, maskTex);
+			// GGMAX 2026-12-09: bound the slot +0 write like the decal / probe loops (a rim spot takes 6 slots, so the 256-slot
+			// FrameCB matrixArray can now fill with far fewer lights). No slot = no shadow and no mask this frame.
+			const bool gg_noMatrix = (shadowmap || maskTex > 0) && matrixCounter >= MATRIXARRAY_COUNT;
+			shaderentity.SetIndices(gg_noMatrix ? 0 : matrixCounter, gg_noMatrix ? 0 : maskTex);
 
 			const float outerConeAngle = light.outerConeAngle;
 			const float innerConeAngle = std::min(light.innerConeAngle, outerConeAngle);
@@ -7657,14 +7743,34 @@ void UpdatePerFrameData(
 			shaderentity.SetAngleScale(lightAngleScale);
 			shaderentity.SetAngleOffset(lightAngleOffset);
 
-			if (shadowmap || (maskTex > 0))
+			if (!gg_noMatrix && (shadowmap || (maskTex > 0)))
 			{
 				SHCAM shcam;
 				CreateSpotLightShadowCam(light, shcam);
 				XMStoreFloat4x4(&matrixArray[matrixCounter++], shcam.view_projection);
 			}
 
-			if (light.IsCastingShadow() && (!GG_LocalShadowBudgetActive() || shadow_rect.w > 0))
+			// GGMAX 2026-12-09 RIM (gg_spot_rim_shadow_deg): a rim strip's receiver reads the five rim matrices from slots +1..+5.
+			// Slot +0 stays the full-cone matrix (light masks project through it). The strip shape is the latch (gg_SpotRimRect).
+			// No room for all five = draw the light unshadowed this frame (never sample the strip through the single-map path).
+			bool gg_rimNoRoom = gg_noMatrix;
+			if (shadowmap && !gg_noMatrix && gg_SpotRimRect(light, shadow_rect))
+			{
+				if (matrixCounter + 5 <= MATRIXARRAY_COUNT)
+				{
+					SHCAM gg_rim[5];
+					CreateSpotRimShadowCams(light, gg_rim);
+					for (int gg_t = 0; gg_t < 5; ++gg_t)
+						XMStoreFloat4x4(&matrixArray[matrixCounter++], gg_rim[gg_t].view_projection);
+					shaderentity.SetFlags(ENTITY_FLAG_LIGHT_SPOT_RIMSHADOW);
+				}
+				else
+				{
+					gg_rimNoRoom = true;
+				}
+			}
+
+			if (light.IsCastingShadow() && (!GG_LocalShadowBudgetActive() || shadow_rect.w > 0) && !gg_rimNoRoom)
 			{
 				shaderentity.SetFlags(ENTITY_FLAG_LIGHT_CASTING_SHADOW);
 			}
@@ -7809,16 +7915,17 @@ void UpdatePerFrameData(
 				shaderentity.shadowAtlasMulAdd.w = shadow_rect.y * atlas_dim_rcp.y;
 			}
 
-			shaderentity.SetIndices(matrixCounter, maskTex);
+			const bool gg_noMatrix = (shadowmap || maskTex > 0) && matrixCounter >= MATRIXARRAY_COUNT; // GGMAX 2026-12-09: bounded like the spot
+			shaderentity.SetIndices(gg_noMatrix ? 0 : matrixCounter, gg_noMatrix ? 0 : maskTex);
 
-			if (shadowmap || (maskTex > 0))
+			if (!gg_noMatrix && (shadowmap || (maskTex > 0)))
 			{
 				SHCAM shcam;
 				CreateSpotLightShadowCam(light, shcam);
 				XMStoreFloat4x4(&matrixArray[matrixCounter++], shcam.view_projection);
 			}
 
-			if (light.IsCastingShadow() && (!GG_LocalShadowBudgetActive() || shadow_rect.w > 0))
+			if (light.IsCastingShadow() && (!GG_LocalShadowBudgetActive() || shadow_rect.w > 0) && !gg_noMatrix)
 			{
 				shaderentity.SetFlags(ENTITY_FLAG_LIGHT_CASTING_SHADOW);
 			}
@@ -7880,6 +7987,8 @@ void UpdatePerFrameData(
 				shaderentity.SetType(ENTITY_TYPE_COLLIDER_PLANE);
 				shaderentity.position = collider.plane.origin;
 				shaderentity.SetDirection(collider.plane.normal);
+				if (matrixCounter >= MATRIXARRAY_COUNT) // GGMAX 2026-12-09: bounded like decals / probes / lights
+					continue;
 				shaderentity.SetIndices(matrixCounter, 0);
 				matrixArray[matrixCounter++] = collider.plane.projection;
 				break;
@@ -10317,6 +10426,167 @@ void DrawShadowmaps(
 			// stopped spot shadow RENDERING while the rect still packed (sampled as empty = lit).
 			if (max_shadow_resolution_spot == 0 && light.forced_shadow_resolution < 0)
 				break;
+
+			if (gg_SpotRimRect(light, shadow_rect))
+			{
+				// GGMAX 2026-12-09 RIM (gg_spot_rim_shadow_deg): the five light-aligned maps of a wide spot, drawn in ONE instanced
+				// multi-viewport pass like the point cube (every shadow VS already writes SV_ViewportArrayIndex; the sun cascades
+				// use the same path on every GPU), so a caster seen by several maps is still one draw. Spot rules kept: the 1.5x
+				// range caster sphere, the spot / Double-Sided slope levels, depth clip. Tiles: [centre N][+X N/2][-X N/2][+U N/2][-U N/2].
+				SHCAM cameras[5];
+				CreateSpotRimShadowCams(light, cameras);
+				const int gg_N = shadow_rect.h;
+				const int gg_half = gg_N / 2;
+				Viewport vp[5];
+				Rect scissors[5];
+				Frustum frusta[5];
+				uint32_t gg_camTile[5] = {};
+				uint32_t camera_count = 0;
+				for (uint32_t shcam = 0; shcam < 5; ++shcam)
+				{
+					vp[shcam].top_left_x = float(shadow_rect.x + (shcam == 0 ? 0 : gg_N + int(shcam - 1) * gg_half));
+					vp[shcam].top_left_y = float(shadow_rect.y);
+					vp[shcam].width = float(shcam == 0 ? gg_N : gg_half);
+					vp[shcam].height = float(gg_N);
+					scissors[shcam].from_viewport(vp[shcam]);
+					if (ggFillThis || cam_frustum.Intersects(cameras[shcam].boundingfrustum)) // BR-0034: cached = all five
+					{
+						XMStoreFloat4x4(&cb.cameras[camera_count].view_projection, cameras[shcam].view_projection);
+						cb.cameras[camera_count].output_index = shcam; // camera -> viewport (SV_ViewportArrayIndex)
+						cb.cameras[camera_count].options = SHADERCAMERA_OPTION_NONE;
+						for (int i = 0; i < arraysize(cb.cameras[camera_count].frustum.planes); ++i)
+						{
+							cb.cameras[camera_count].frustum.planes[i] = cameras[shcam].frustum.planes[i];
+						}
+						frusta[camera_count] = cameras[shcam].frustum;
+						gg_camTile[camera_count] = shcam;
+						camera_count++;
+					}
+				}
+				if (camera_count == 0)
+					break;
+
+				const Sphere gg_spotCasterSphere(light.position, light.GetRange() * 1.5f);
+				gg_dbg_spot_shadow_passes.fetch_add(1, std::memory_order_relaxed);
+				for (size_t i = 0; i < vis.scene->aabb_objects.size(); ++i)
+				{
+					const AABB& aabb = vis.scene->aabb_objects[i];
+					if (!(aabb.layerMask & vis.layerMask))
+						continue;
+					const ObjectComponent& object = vis.scene->objects[i];
+					if (!object.IsRenderable() || !object.IsCastingShadow())
+						continue;
+					const float distanceSq = wi::math::DistanceSquared(EYE, object.center);
+					if (distanceSq > sqr(object.draw_distance + object.radius)) // draw_distance: see the SPOT loop below
+						continue;
+					if (!gg_spotCasterSphere.intersects(aabb))
+					{
+						gg_dbg_spot_shadow_sphererejects.fetch_add(1, std::memory_order_relaxed);
+						if (gg_spot_shadow_spherecull)
+							continue;
+					}
+
+					uint8_t camera_mask = 0;
+					uint8_t shadow_lod = 0xFF;
+					for (uint32_t camera_index = 0; camera_index < camera_count; ++camera_index)
+					{
+						if (frusta[camera_index].CheckBoxFast(aabb))
+						{
+							camera_mask |= 1 << camera_index;
+							if (shadow_lod_override)
+							{
+								const uint8_t candidate_lod = (uint8_t)vis.scene->ComputeObjectLODForView(object, aabb, vis.scene->meshes[object.mesh_index], cameras[gg_camTile[camera_index]].view_projection);
+								shadow_lod = std::min(shadow_lod, candidate_lod);
+							}
+						}
+					}
+					if (camera_mask == 0)
+						continue;
+
+					float gg_shadowBatchDist = 0.0f; // GGMAX 3.108b: same shadow distance fade as the sun
+					if (!gg_ShadowFadeBatchDistance(object, distanceSq, gg_shadowBatchDist))
+						continue;
+
+					RenderBatch batch;
+					batch.Create(object.mesh_index, uint32_t(i), gg_shadowBatchDist, object.sort_bits, camera_mask, shadow_lod);
+
+					const uint32_t filterMask = object.GetFilterMask();
+					if (filterMask & FILTER_OPAQUE)
+					{
+						renderQueue.add(batch);
+						gg_dbg_spot_shadow_casters.fetch_add(1, std::memory_order_relaxed);
+					}
+					if (((filterMask & FILTER_TRANSPARENT) || (filterMask & FILTER_WATER)) && gg_transparent_shadows)
+					{
+						renderQueue_transparent.add(batch);
+						gg_dbg_transparent_shadow_batches.fetch_add(1, std::memory_order_relaxed);
+						gg_dbg_spot_shadow_casters.fetch_add(1, std::memory_order_relaxed);
+					}
+				}
+
+				if (predicationRequest && !ggFillThis && light.occlusionquery >= 0) // BR-0034: a cached map must be complete
+				{
+					device->PredicationBegin(&vis.scene->queryPredicationBuffer, (uint64_t)light.occlusionquery * sizeof(uint64_t), PredicationOp::EQUAL_ZERO, cmd);
+				}
+
+				if (!renderQueue.empty() || !renderQueue_transparent.empty())
+				{
+					device->BindDynamicConstantBuffer(cb, CBSLOT_RENDERER_CAMERA, cmd);
+					device->BindViewports(arraysize(vp), vp, cmd);
+					device->BindScissorRects(arraysize(scissors), scissors, cmd);
+
+					renderQueue.sort_opaque();
+					renderQueue_transparent.sort_transparent();
+					gg_shadow_local_clip = gg_local_shadow_depthclip; // GGMAX BR-0062: depth clip ON for local light shadows
+					gg_shadow_force_doublesided = gg_light_doublesided_shadows && light.IsDoubleSidedShadow(); // per-light, opaque only
+					if (gg_shadow_force_doublesided && !renderQueue.empty())
+						gg_dbg_ds_shadow_passes.fetch_add(1, std::memory_order_relaxed);
+					{
+						// the SPOT slope levels (see the single-map draw below): Double-Sided lights' opaque casters on the tight twin
+						const uint32_t gg_ab = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
+						const uint32_t gg_ds = gg_ds_shadow_bias_level > 3 ? 3u : gg_ds_shadow_bias_level;
+						gg_sun_shadow_bias_level = (gg_shadow_force_doublesided && gg_ds > gg_ab) ? gg_ds : gg_ab;
+					}
+					RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, camera_count);
+					gg_shadow_force_doublesided = false;
+					gg_sun_shadow_bias_level = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
+					RenderMeshes(vis, renderQueue_transparent, RENDERPASS_SHADOW, FILTER_TRANSPARENT | FILTER_WATER, cmd, 0, camera_count);
+					gg_sun_shadow_bias_level = 0;
+					gg_shadow_local_clip = false;
+				}
+
+				if (!vis.visibleHairs.empty())
+				{
+					cb.cameras[0].position = vis.camera->Eye;
+					cb.cameras[0].output_index = 0;
+					for (uint32_t gg_c = 0; gg_c < camera_count; ++gg_c) // only the maps the face loop kept (GGMAX 3.33 rule)
+					{
+						const uint32_t shcam = gg_camTile[gg_c];
+						XMStoreFloat4x4(&cb.cameras[0].view_projection, cameras[shcam].view_projection);
+						device->BindDynamicConstantBuffer(cb, CBSLOT_RENDERER_CAMERA, cmd);
+						device->BindViewports(1, &vp[shcam], cmd);
+						device->BindScissorRects(1, &scissors[shcam], cmd);
+						for (uint32_t hairIndex : vis.visibleHairs)
+						{
+							const HairParticleSystem& hair = vis.scene->hairs[hairIndex];
+							if (!cameras[shcam].frustum.CheckBoxFast(hair.aabb))
+								continue;
+							Entity entity = vis.scene->hairs.GetEntity(hairIndex);
+							const MaterialComponent* material = vis.scene->materials.GetComponent(entity);
+							if (material != nullptr)
+							{
+								hair.Draw(*material, RENDERPASS_SHADOW, cmd);
+							}
+						}
+					}
+				}
+
+				if (predicationRequest && !ggFillThis && light.occlusionquery >= 0)
+				{
+					device->PredicationEnd(cmd);
+				}
+				break;
+			}
 
 			SHCAM shcam;
 			CreateSpotLightShadowCam(light, shcam);

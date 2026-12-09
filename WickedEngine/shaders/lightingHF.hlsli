@@ -428,6 +428,14 @@ inline void light_spot(in ShaderEntity light, in Surface surface, inout Lighting
 		[branch]
 		if ((GetFrame().options & OPTION_BIT_RAYTRACED_SHADOWS) == 0 || GetCamera().texture_rtshadow_index < 0 || (GetCamera().options & SHADERCAMERA_OPTION_USE_SHADOW_MASK) == 0)
 #endif // SHADOW_MASK_ENABLED
+		[branch]
+		if (light.GetFlags() & ENTITY_FLAG_LIGHT_SPOT_RIMSHADOW)
+		{
+			// GGMAX 2026-12-09: a wide spot drawn as a light-aligned centre map + 4 rim maps (wiRenderer.cpp
+			// gg_spot_rim_shadow_deg) - same feathered compare, on the map that covers this direction.
+			light_color *= shadow_spot_rim_feathered(light, surface.P);
+		}
+		else
 		{
 			float4 shadow_pos = mul(load_entitymatrix(light.GetMatrixIndex() + 0), float4(surface.P, 1));
 			shadow_pos.xyz /= shadow_pos.w;

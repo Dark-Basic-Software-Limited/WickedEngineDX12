@@ -340,6 +340,7 @@ namespace wi::graphics
 
 		void WaitForGPU() const override;
 		bool IsDeviceRemoved() const override { return deviceRemoved.load(std::memory_order_acquire); }
+		uint32_t GG_GetOpenCommandListCount() const override { return cmd_count; } // GGMAX 3.170 (main thread)
 		std::string GetDeviceRemovedMessage() const override { return deviceRemovedMessage; }
 		// True the FIRST time it is called after a removal and false thereafter, so the main thread
 		// shows exactly one dialog no matter how many frames notice.

@@ -3900,6 +3900,25 @@ std::mutex queue_locker;
 		{
 			// Delete back buffer resources if they exist before resizing swap chain:
 			WaitForGPU();
+			// GGMAX 3.170 (review 12-11): a Texture from GetBackBuffer() (harness screenshot, the cross-fade, the
+			// editor level-load backdrop capture) queues its back-buffer reference for DEFERRED destroy when it goes
+			// out of scope - released only BUFFERCOUNT+1 submits later. ResizeBuffers FAILS (DXGI_ERROR_INVALID_CALL)
+			// while any reference to a back buffer is outstanding, and then the swapchain keeps the OLD size while
+			// swapChain.desc says the new one. The GPU is idle here (WaitForGPU), so those references can go now.
+			{
+				std::scoped_lock lck(allocationhandler->destroylocker);
+				auto& q = allocationhandler->destroyer_resources;
+				for (auto it = q.begin(); it != q.end(); )
+				{
+					bool isBackBuffer = false;
+					for (auto& bb : internal_state->backBuffers)
+					{
+						if (it->first.Get() == bb.Get()) { isBackBuffer = true; break; }
+					}
+					if (isBackBuffer) it = q.erase(it);
+					else ++it;
+				}
+			}
 			internal_state->backBuffers.clear();
 			for (auto& x : internal_state->backbufferRTV)
 			{

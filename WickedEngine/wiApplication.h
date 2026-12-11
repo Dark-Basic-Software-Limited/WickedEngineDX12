@@ -60,6 +60,11 @@ namespace wi
 		bool gg_resize_pending = false;
 		bool allow_hdr = true;
 		wi::graphics::SwapChain swapChain;
+		// GGMAX 3.170: set ggCaptureComposedFrame and the NEXT Run() copies its composed frame (the whole
+		// window, UI included, before Present) into ggComposedFrame, then clears the flag. The editor's
+		// level-load loading frame draws it as its background. Release by assigning {}.
+		bool ggCaptureComposedFrame = false;
+		wi::graphics::Texture ggComposedFrame;
 		wi::Canvas canvas;
 		wi::platform::window_type window;
 

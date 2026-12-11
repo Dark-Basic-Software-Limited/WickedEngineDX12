@@ -119,6 +119,10 @@ namespace wi::graphics
 		// recreates GPU objects must check this first - after a removal those calls do not fail
 		// politely, they hand back null objects that the next line dereferences.
 		virtual bool IsDeviceRemoved() const { return false; }
+		// GGMAX 3.170: how many command lists have been begun and not yet submitted. Non-zero = a frame is
+		// recording, so a nested SubmitCommandLists would close its lists under it (GGMAX 3.53). The editor's
+		// level-load loading frame (GGLoadProgress.cpp) presents only at zero.
+		virtual uint32_t GG_GetOpenCommandListCount() const { return 0; }
 		// The removal reason, for the one user-facing message. Empty while the device is healthy.
 		virtual std::string GetDeviceRemovedMessage() const { return {}; }
 		// ★★★ GGMAX 3.35g: true the FIRST time it is called after a removal, false thereafter, so

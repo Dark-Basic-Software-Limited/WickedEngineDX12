@@ -525,6 +525,44 @@ namespace wi
 			graphicsDevice->RenderPassEnd(cmd);
 		}
 
+		// GGMAX 3.170: one-shot copy of THIS composed frame (the editor's level-load loading background,
+		// GGLoadProgress.cpp). After the swapchain pass ended the back buffer is back in its SWAPCHAIN
+		// (present) state - the same state the cross-fade copy above starts from. SDR only: under HDR10 the
+		// loading frame falls back to a plain colour.
+		if (ggCaptureComposedFrame)
+		{
+			ggCaptureComposedFrame = false;
+			if (!rendertargetPreHDR10.IsValid())
+			{
+				Texture backbuffer = graphicsDevice->GetBackBuffer(&swapChain);
+				if (
+					!ggComposedFrame.IsValid() ||
+					ggComposedFrame.desc.width != backbuffer.desc.width ||
+					ggComposedFrame.desc.height != backbuffer.desc.height ||
+					ggComposedFrame.desc.format != backbuffer.desc.format
+					)
+				{
+					TextureDesc desc = backbuffer.desc;
+					desc.bind_flags = BindFlag::SHADER_RESOURCE;
+					desc.layout = ResourceState::SHADER_RESOURCE;
+					if (!graphicsDevice->CreateTexture(&desc, nullptr, &ggComposedFrame))
+						ggComposedFrame = {};
+					else
+						graphicsDevice->SetName(&ggComposedFrame, "GGMAX::ggComposedFrame");
+				}
+				if (ggComposedFrame.IsValid())
+				{
+					wi::renderer::PushBarrier(GPUBarrier::Image(&backbuffer, backbuffer.desc.layout, ResourceState::COPY_SRC));
+					wi::renderer::PushBarrier(GPUBarrier::Image(&ggComposedFrame, ResourceState::SHADER_RESOURCE, ResourceState::COPY_DST));
+					wi::renderer::FlushBarriers(cmd);
+					graphicsDevice->CopyResource(&ggComposedFrame, &backbuffer, cmd);
+					wi::renderer::PushBarrier(GPUBarrier::Image(&ggComposedFrame, ResourceState::COPY_DST, ResourceState::SHADER_RESOURCE));
+					wi::renderer::PushBarrier(GPUBarrier::Image(&backbuffer, ResourceState::COPY_SRC, backbuffer.desc.layout));
+					wi::renderer::FlushBarriers(cmd);
+				}
+			}
+		}
+
 		wi::input::ClearForNextFrame();
 		wi::profiler::EndFrame(cmd);
 		wi::profiler::gg_trace_mark("compose+endframe");

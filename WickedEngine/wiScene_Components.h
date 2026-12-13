@@ -1241,6 +1241,7 @@ namespace wi::scene
 			// load every level load; the tree pool re-asserts this flag at creation).
 			OCCLUSION_QUERY_DISABLED = 1 << 28,	// GGMAX: opt this object out of per-object GPU occlusion queries (always treated as visible)
 			SHADOW_DISTANCE_FADE = 1 << 27,		// GGMAX 3.108: its sun shadow dissolves with its distance fade instead of cutting off (tree pool)
+			GG_CHARACTER = 1 << 26,				// GGMAX BR-0063: part of a GG character entity (ischaracter) - DX11's -4 slope in spot / rect shadows
 		};
 		uint32_t _flags = RENDERABLE | CAST_SHADOW;
 
@@ -1326,6 +1327,10 @@ namespace wi::scene
 		// tree's mesh shadow vanished in one frame at the end of the tree pool (tester report #5).
 		constexpr void SetShadowDistanceFade(bool value) { if (value) { _flags |= SHADOW_DISTANCE_FADE; } else { _flags &= ~SHADOW_DISTANCE_FADE; } }
 		constexpr bool IsShadowDistanceFade() const { return _flags & SHADOW_DISTANCE_FADE; }
+		// GGMAX BR-0063: GG sets this on every object of a character entity (entity profile ischaracter = 1, in entity_prepareobj);
+		// RenderMeshes then draws it into SPOT / RECT opaque shadow maps with DX11's -4 slope whatever the light's Spotlight Bias.
+		constexpr void SetGGCharacter(bool value) { if (value) { _flags |= GG_CHARACTER; } else { _flags &= ~GG_CHARACTER; } }
+		constexpr bool IsGGCharacter() const { return _flags & GG_CHARACTER; }
 
 		constexpr bool IsRenderable() const { return (_flags & RENDERABLE) && (GetTransparency() < 0.99f); }
 		constexpr bool IsCastingShadow() const { return _flags & CAST_SHADOW; }

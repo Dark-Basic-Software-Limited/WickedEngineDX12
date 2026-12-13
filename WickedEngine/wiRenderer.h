@@ -166,6 +166,9 @@ namespace wi::renderer
 	// GGMAX 2026-12-09: the level a GG light's "Spotlight Bias" = Default resolves to (3 = -0.5 = the Double-Sided tick's level;
 	// harness SET_SHADOW_RES spotdefbias 0-3). Lights with their own level (LightComponent::SetShadowBiasLevel) ignore the tick's bias.
 	extern uint32_t gg_spot_default_bias_level;
+	// GGMAX BR-0063: skinned meshes (characters) cast into SPOT / RECT shadow maps with DX11's -4 slope whatever the light's
+	// Spotlight Bias (acne rings on a grazing-lit character otherwise). A/B: harness SET_SHADOW_RES charbias 0|1. Default true.
+	extern bool gg_character_shadow_dx11_bias;
 	// GGMAX 2026-12-09: SPOT shadow camera near plane (> 0 = GG units, < 0 = that fraction of the light range; 0.1 = stock/DX11).
 	// The far plane is already the light range. A/B: harness SET_SHADOW_RES spotnear <value>. Default -0.01 (range / 100) since
 	// 2026-12-09 for Lee's manual test; stock / DX11 = 0.1.

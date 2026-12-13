@@ -4632,6 +4632,13 @@ void GG_EmitterInterleaveEnd(CommandList cmd)
 // GGMAX BR-0040: set by DrawShadowmaps around the SUN's RenderMeshes calls only (same thread, so thread_local), read
 // by RenderMeshes: 0 = stock shadow rasterizer, 1..3 = the low-resolution slope bias (ObjectRenderingVariant::ggshadowbias).
 static thread_local uint32_t gg_sun_shadow_bias_level = 0;
+// GGMAX BR-0063 (OldFlak, RAISA droid in Galaxy Network): the 12-09 spot leak fixes (Spotlight Bias Default = slope -0.5, near
+// plane min(range/100, 4) - the latter narrows the receiver feather that used to hide acne) put acne contour rings on a curved
+// CHARACTER lit at a grazing angle (measured: either knob back to DX11 alone clears them). Characters never make the thin
+// walls the leak fixes were for, so a SKINNED mesh casts into a SPOT / RECT map with DX11's -4 again. Set by DrawShadowmaps
+// around the spot / rect OPAQUE RenderMeshes only (same thread); A/B switch: harness SET_SHADOW_RES charbias 0|1.
+static thread_local bool gg_local_opaque_shadow_pass = false;
+bool gg_character_shadow_dx11_bias = true;
 bool gg_sun_lowres_bias_enable = true;	// BR-0040 A/B switch (harness SET_SHADOW_RES sunbias 0|1): false = stock -4 slope at every resolution
 std::atomic<unsigned int> gg_dbg_sun_lowres_bias_draws{ 0 };	// per frame: sun (+ BR-0044 point) shadow draws on a reduced slope variant - since 12-09 this includes every non-terrain sun draw at the level's Sun Shadow Bias step 1-3 (default 3), not only low-res suns
 // GGMAX BR-0062: set by DrawShadowmaps around the SPOT / RECT / POINT RenderMeshes calls only (same thread, so thread_local):
@@ -4806,6 +4813,7 @@ void RenderMeshes(
 		bool forceAlphatestForDithering = false;
 		uint8_t lod = 0;
 		bool gg_terrain = false; // GGMAX 3.159 (BR-0009): a wiTerrain chunk batch (gg_dbg_terrain_tris)
+		bool gg_character = false; // GGMAX BR-0063: a skinned mesh (a character) - DX11's slope bias in spot / rect shadows
 		float gg_distance = 0; // GGMAX BR-0028: the batch's first (= farthest, transparent sort) instance distance, full float
 		AABB aabb;
 	} instancedBatch = {};
@@ -5133,7 +5141,7 @@ void RenderMeshes(
 						// GGMAX BR-0062: a SPOT / RECT / POINT light's shadow - the depth-clip-ON twin (DX11 parity), with the
 						// BR-0044 low-res bias level when one is set (not for terrain chunks, as below). Fallback order keeps the
 						// depth clip first: (level, clip) -> (0, clip) -> (level, no clip) -> (0, no clip) = stock.
-						const uint32_t gg_lvl = instancedBatch.gg_terrain ? 0u : gg_sun_shadow_bias_level;
+						const uint32_t gg_lvl = (instancedBatch.gg_terrain || instancedBatch.gg_character) ? 0u : gg_sun_shadow_bias_level; // BR-0063: characters = DX11 -4
 						const uint32_t gg_try[4][2] = { { gg_lvl, 1u }, { 0u, 1u }, { gg_lvl, 0u }, { 0u, 0u } };
 						for (const auto& gg_t : gg_try)
 						{
@@ -5150,7 +5158,7 @@ void RenderMeshes(
 						if (variant.bits.ggshadowbias != 0)
 							gg_dbg_sun_lowres_bias_draws.fetch_add(1, std::memory_order_relaxed); // BR-0044 point draws counted as before
 					}
-					else if (shadowRendering && gg_sun_shadow_bias_level > 0 && !instancedBatch.gg_terrain)
+					else if (shadowRendering && gg_sun_shadow_bias_level > 0 && !instancedBatch.gg_terrain && !instancedBatch.gg_character)
 					{
 						// GGMAX BR-0040: the sun at a low shadow resolution - the low-res slope bias twin, stock while missing.
 						// NOT terrain chunks: the open ground self-shadows, and at 128 the 1024-sized bias left it blotchy
@@ -5464,6 +5472,8 @@ void RenderMeshes(
 			instancedBatch.aabb = AABB();
 			instancedBatch.lod = lod;
 			instancedBatch.gg_terrain = (instance.GetFilterMask() & FILTER_TERRAIN) != 0; // GGMAX 3.159
+			instancedBatch.gg_character = gg_local_opaque_shadow_pass && gg_character_shadow_dx11_bias
+				&& meshIndex < vis.scene->meshes.GetCount() && vis.scene->meshes[meshIndex].IsSkinned(); // GGMAX BR-0063
 			instancedBatch.gg_distance = gg_wpe_interleave_here ? wi::math::Distance(vis.camera->Eye, instance.center) : 0.0f; // GGMAX BR-0028 (DrawScene's key, unrounded)
 		}
 
@@ -10583,7 +10593,9 @@ void DrawShadowmaps(
 						gg_dbg_ds_shadow_passes.fetch_add(1, std::memory_order_relaxed);
 					// the SPOT slope level (see the single-map draw below): the light's own Spotlight Bias, else the legacy rule
 					gg_sun_shadow_bias_level = gg_LocalOpaqueShadowBiasLevel(light, gg_shadow_force_doublesided);
+					gg_local_opaque_shadow_pass = true; // BR-0063: skinned casters keep DX11's -4
 					RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, camera_count);
+					gg_local_opaque_shadow_pass = false;
 					gg_shadow_force_doublesided = false;
 					gg_sun_shadow_bias_level = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
 					RenderMeshes(vis, renderQueue_transparent, RENDERPASS_SHADOW, FILTER_TRANSPARENT | FILTER_WATER, cmd, 0, camera_count);
@@ -10737,7 +10749,9 @@ void DrawShadowmaps(
 				// the Double-Sided flag then only means cull NONE), else the legacy rule: Double-Sided raises the A/B level to
 				// gg_ds_shadow_bias_level (3 = -0.5). Transparent casters keep the A/B level (0 = stock -4, DX11).
 				gg_sun_shadow_bias_level = gg_LocalOpaqueShadowBiasLevel(light, gg_shadow_force_doublesided);
+				gg_local_opaque_shadow_pass = true; // BR-0063: skinned casters keep DX11's -4
 				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd);
+				gg_local_opaque_shadow_pass = false;
 				gg_shadow_force_doublesided = false;
 				gg_sun_shadow_bias_level = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
 				RenderMeshes(vis, renderQueue_transparent, RENDERPASS_SHADOW, FILTER_TRANSPARENT | FILTER_WATER, cmd);

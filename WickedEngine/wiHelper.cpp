@@ -1171,10 +1171,46 @@ namespace wi::helper
 
 #ifdef _WIN32
 	// On windows we need to expand UTF8 strings to UTF16 when passing it to WinAPI:
+	// GGMAX K009 (alpha audit, 2026-12-16): GameGuru is a MultiByte app - every path it builds comes from ANSI APIs
+	// (GetCurrentDirectoryA, SHGetSpecialFolderPathA, CreateDirectoryA), so an accented / Cyrillic MAX folder or
+	// Windows user name arrives here in the ANSI code page, not UTF-8. StringConvert read those bytes as UTF-8 ('é' =
+	// 0xE9 swallowed the next two bytes), so FileRead / FileWrite / FileExists missed: blank textures, a crash in the
+	// loading-screen font (stbtt on an empty font), no thumbnails. DX11's narrow streams used the ANSI code page.
+	// Now: ASCII and valid UTF-8 decode exactly as before; a path that is not valid UTF-8 is ANSI (CP_ACP - what the
+	// DX11 CRT used); a non-ASCII path that is valid UTF-8 but reads differently in the ANSI code page (a name typed
+	// in ImGui and created through an ANSI API is stored as 'ForÃªt') takes whichever reading names something that
+	// exists - the file, else its folder - UTF-8 first, so the engine's own UTF-8 paths are unchanged.
+	static bool GGNativePathExists(const std::wstring& p)
+	{
+		return !p.empty() && GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES;
+	}
+	static std::wstring GGNativeParent(const std::wstring& p)
+	{
+		const size_t s = p.find_last_of(L"\\/");
+		return (s == std::wstring::npos) ? std::wstring() : p.substr(0, s);
+	}
 	std::wstring ToNativeString(const std::string& fileName)
 	{
 		std::wstring fileName_wide;
 		StringConvert(fileName, fileName_wide);
+		bool bAscii = true;
+		for (unsigned char c : fileName) { if (c >= 0x80) { bAscii = false; break; } }
+		if (bAscii) return fileName_wide;
+		const int len = (int)fileName.size();
+		std::wstring fileName_acp;
+		const int nAcp = MultiByteToWideChar(CP_ACP, 0, fileName.data(), len, nullptr, 0);
+		if (nAcp > 0)
+		{
+			fileName_acp.resize((size_t)nAcp);
+			MultiByteToWideChar(CP_ACP, 0, fileName.data(), len, &fileName_acp[0], nAcp);
+		}
+		if (fileName_acp.empty() || fileName_acp == fileName_wide) return fileName_wide;
+		if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, fileName.data(), len, nullptr, 0) <= 0)
+			return fileName_acp; // not UTF-8 at all: an ANSI path
+		if (GGNativePathExists(fileName_wide)) return fileName_wide;
+		if (GGNativePathExists(fileName_acp)) return fileName_acp;
+		if (GGNativePathExists(GGNativeParent(fileName_wide))) return fileName_wide; // a file still to be written
+		if (GGNativePathExists(GGNativeParent(fileName_acp))) return fileName_acp;
 		return fileName_wide;
 	}
 #else

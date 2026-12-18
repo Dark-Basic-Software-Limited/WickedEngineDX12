@@ -1453,12 +1453,12 @@ namespace wi::scene
 			// single-sided / thin wall seen from behind still blocks it. High bit, clear of upstream's range. Serialized in _flags.
 			GG_DOUBLESIDED_SHADOW = 1 << 16,
 			// GGMAX 2026-12-09 (Lee, "Spotlight Bias" slider): this SPOT / RECT light's own shadow slope-bias level for its opaque
-			// casters, in bits 18-19 (0..3 = slope -4 / -2 / -1 / -0.5, the engine's prebuilt twins). Unset = the legacy rule
+			// casters, in bits 18-20 (0..3 = slope -4 / -2 / -1 / -0.5, the engine's prebuilt twins; BR-0063 round 5: 4..5 = -8 / -16). Unset = the legacy rule
 			// (gg_spot_shadow_bias_level, raised to gg_ds_shadow_bias_level by the Double-Sided flag). Kept in _flags so the
 			// struct layout does not change; GG never serializes a Wicked scene.
 			GG_SHADOW_BIAS_SET = 1 << 17,
 			GG_SHADOW_BIAS_LEVEL_SHIFT = 18,
-			GG_SHADOW_BIAS_LEVEL_MASK = 3 << 18,
+			GG_SHADOW_BIAS_LEVEL_MASK = 7 << 18,	// BR-0063 round 5: 2 -> 3 bits (bit 20 was free)
 		};
 		uint32_t _flags = EMPTY;
 
@@ -1512,12 +1512,12 @@ namespace wi::scene
 		constexpr bool IsVolumetricCloudsEnabled() const { return _flags & VOLUMETRICCLOUDS; }
 		constexpr void SetDoubleSidedShadow(bool value) { if (value) { _flags |= GG_DOUBLESIDED_SHADOW; } else { _flags &= ~GG_DOUBLESIDED_SHADOW; } }
 		constexpr bool IsDoubleSidedShadow() const { return _flags & GG_DOUBLESIDED_SHADOW; }
-		// GGMAX 2026-12-09: per-light shadow slope-bias level (< 0 = unset = legacy rule; 0..3 = slope -4 / -2 / -1 / -0.5).
+		// GGMAX 2026-12-09: per-light shadow slope-bias level (< 0 = unset = legacy rule; 0..3 = slope -4 / -2 / -1 / -0.5; 4..5 = -8 / -16).
 		constexpr void SetShadowBiasLevel(int level)
 		{
 			_flags &= ~(uint32_t(GG_SHADOW_BIAS_SET) | uint32_t(GG_SHADOW_BIAS_LEVEL_MASK));
 			if (level >= 0)
-				_flags |= uint32_t(GG_SHADOW_BIAS_SET) | (uint32_t(level > 3 ? 3 : level) << GG_SHADOW_BIAS_LEVEL_SHIFT);
+				_flags |= uint32_t(GG_SHADOW_BIAS_SET) | (uint32_t(level > 5 ? 5 : level) << GG_SHADOW_BIAS_LEVEL_SHIFT);
 		}
 		constexpr int GetShadowBiasLevel() const { return (_flags & GG_SHADOW_BIAS_SET) ? int((_flags & GG_SHADOW_BIAS_LEVEL_MASK) >> GG_SHADOW_BIAS_LEVEL_SHIFT) : -1; }
 		constexpr bool IsInactive() const { return intensity < 0.0001f || range < 0.0001f; }

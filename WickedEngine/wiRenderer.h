@@ -152,9 +152,9 @@ namespace wi::renderer
 	extern std::atomic<unsigned int> gg_dbg_sun_lowres_bias_draws;
 	// GGMAX BR-0040: true (default) = the low-res sun slope bias above; false = stock bias at every resolution (A/B only).
 	extern bool gg_sun_lowres_bias_enable;
-	// GGMAX 2026-12-09: the sun's object-caster slope level, -1 = automatic (BR-0040), 0..3 = -4/-2/-1/-0.5 (testpro2 door leak).
+	// GGMAX 2026-12-09: the sun's object-caster slope level, -1 = automatic (BR-0040), 0..3 = -4/-2/-1/-0.5 (testpro2 door leak), 4..5 = -8/-16 (BR-0063).
 	extern int gg_sun_bias_level_override;
-	// GGMAX 2026-12-09: GG's per-level Sun Shadow Bias as an engine level 0..3 (0 = slope -4 = DX11), written every frame by GG.
+	// GGMAX 2026-12-09: GG's per-level Sun Shadow Bias as an engine level 0..5 (0 = slope -4 = DX11; 4..5 = -8 / -16, BR-0063 round 5), written every frame by GG.
 	extern uint32_t gg_sun_bias_level_user;
 	// GGMAX BR-0044: the same for point-light cube shadows below 256 (true = default; false = stock, A/B only).
 	extern bool gg_point_lowres_bias_enable;
@@ -173,6 +173,12 @@ namespace wi::renderer
 	// The far plane is already the light range. A/B: harness SET_SHADOW_RES spotnear <value>. Default -0.01 (range / 100) since
 	// 2026-12-09 for Lee's manual test; stock / DX11 = 0.1.
 	extern float gg_spot_shadow_near;
+	// GGMAX BR-0063 round 5 (Lee: wider acne controls per light type), written every frame by GG from per-level settings:
+	// Spot Shadow Softness -> the cap on the range/100 near plane (0 = Default = gg_spot_shadow_near_cap 4; 0.1 = DX11), and
+	// Point Shadow Bias -> every point light's slope level (-1 = Default = the BR-0044 resolution rule; 0..5). GG calls
+	// InvalidateLocalShadows when either changes. Sun / spot levels 4..5 = slope -8 / -16 (STRONGER than stock -4).
+	extern float gg_spot_shadow_near_cap_user;
+	extern int gg_point_bias_level_user;
 	// GGMAX 2026-12-09 (Lee: "I love the RIM idea"): a SPOT whose FULL cone is wider than this many degrees draws its shadow
 	// into a light-aligned centre map (90 deg, on the light's axis) + 4 rim maps (the forward halves of the 4 side faces),
 	// packed in one 3N x N strip, instead of ONE perspective map whose FOV = the cone. 0 = off = stock single map (DX11).

@@ -984,7 +984,7 @@ union ObjectRenderingVariant
 {
 	struct
 	{
-		uint32_t renderpass : 4;	// wi::enums::RENDERPASS
+		uint32_t renderpass : 3;	// wi::enums::RENDERPASS (GGMAX BR-0063 round 5: 4 -> 3 bits for ggshadowbias; 7 passes)
 		uint32_t shadertype : 7;	// MaterialComponent::SHADERTYPE (GGMAX BR-0062: 8 -> 7 bits for gglocalclip; 12 types)
 		uint32_t blendmode : 4;		// wi::enums::BLENDMODE
 		uint32_t cullmode : 2;		// wi::graphics::CullMode
@@ -995,7 +995,7 @@ union ObjectRenderingVariant
 		uint32_t ggdepthmode : 2;	// GGMAX 2.09: GGDEPTHMODE — DX11 depth-behaviour parity, see below
 		uint32_t ggsuperquick : 2;	// GGMAX 3.34: 0 = stock, 1 = FLAT, 2 = AMBIENT, 3 = LIT
 		uint32_t ggterrain : 1;		// GGMAX 3.164: terrain triplanar PS (PSTYPE_OBJECT_GG_TERRAIN_TRIPLANAR)
-		uint32_t ggshadowbias : 2;	// GGMAX BR-0040: RENDERPASS_SHADOW only - 0 = stock, 1..3 = RSTYPE_SHADOW*_GG_LOWRES_n (sun at 512/256/128)
+		uint32_t ggshadowbias : 3;	// GGMAX BR-0040: RENDERPASS_SHADOW only - 0 = stock, 1..3 = RSTYPE_SHADOW*_GG_LOWRES_n (sun at 512/256/128); BR-0063 round 5: 4..5 = RSTYPE_SHADOW*_GG_STRONG_n (slope -8 / -16)
 		uint32_t gglocalclip : 1;	// GGMAX BR-0062: RENDERPASS_SHADOW only - 1 = RSTYPE_SHADOW*_GG_LOCALCLIP* (depth clip ON, local lights)
 	} bits;
 	uint32_t value;
@@ -1013,6 +1013,7 @@ enum GGDEPTHMODE
 };
 static_assert(sizeof(ObjectRenderingVariant) == sizeof(uint32_t));
 static_assert(MaterialComponent::SHADERTYPE_COUNT <= (1 << 7), "ObjectRenderingVariant::shadertype is 7 bits (GGMAX BR-0062)");
+static_assert(RENDERPASS_COUNT <= (1 << 3), "ObjectRenderingVariant::renderpass is 3 bits (GGMAX BR-0063 round 5)");
 inline wi::unordered_map<uint32_t, PipelineState>& GetObjectPSOMap(ObjectRenderingVariant variant)
 {
 	static wi::unordered_map<uint32_t, PipelineState> PSO_object[RENDERPASS_COUNT][MaterialComponent::SHADERTYPE_COUNT][OBJECT_MESH_SHADER_PSO_COUNT];
@@ -3069,7 +3070,7 @@ void LoadShaders()
 										if (desc.rs == &rasterizers[RSTYPE_SHADOW] || desc.rs == &rasterizers[RSTYPE_SHADOW_DOUBLESIDED])
 										{
 											const bool gg_ds = desc.rs == &rasterizers[RSTYPE_SHADOW_DOUBLESIDED];
-											for (uint32_t gg_lvl = 1; gg_lvl <= 3; ++gg_lvl)
+											for (uint32_t gg_lvl = 1; gg_lvl <= 5; ++gg_lvl) // BR-0063 round 5: + 4..5 = STRONG (-8 / -16)
 											{
 												PipelineStateDesc lowdesc = desc;
 												lowdesc.rs = &rasterizers[(gg_ds ? RSTYPE_SHADOW_DOUBLESIDED_GG_LOWRES_1 : RSTYPE_SHADOW_GG_LOWRES_1) + gg_lvl - 1];
@@ -3086,7 +3087,7 @@ void LoadShaders()
 											// depth clip ON (see SetUpStates). Level 0 is built the way the stock pipeline is; the
 											// low-res ones are deferred like their BR-0040 siblings. RenderMeshes falls back to the
 											// depth-clip-off pipeline while a twin is missing, so they can never drop a caster.
-											for (uint32_t gg_lvl = 0; gg_lvl <= 3; ++gg_lvl)
+											for (uint32_t gg_lvl = 0; gg_lvl <= 5; ++gg_lvl) // BR-0063 round 5: + 4..5 = STRONG
 											{
 												PipelineStateDesc clipdesc = desc;
 												clipdesc.rs = &rasterizers[(gg_ds ? RSTYPE_SHADOW_DOUBLESIDED_GG_LOCALCLIP : RSTYPE_SHADOW_GG_LOCALCLIP) + gg_lvl];
@@ -3390,6 +3391,21 @@ void SetUpStates()
 		lowrs.cull_mode = CullMode::NONE;
 		rasterizers[RSTYPE_SHADOW_DOUBLESIDED_GG_LOWRES_1 + gg_lvl - 1] = lowrs;
 	}
+	// GGMAX BR-0063 round 5 (Lee: "more controls with wider setting margins ... over the level of ACNE ... for the various light
+	// sources"): levels 4 and 5 push casters FURTHER than the stock -4 - slope -8 and -16. Only a user slider picks them (Sun
+	// Shadow Bias 5/6, Spotlight Bias 5/6, Point Shadow Bias 5/6); every default stays where it was. They sit right after LOWRES_3
+	// in each run so the code keeps indexing LOWRES_1 + level - 1.
+	for (int gg_lvl = 4; gg_lvl <= 5; ++gg_lvl)
+	{
+		RasterizerState strongrs = rasterizers[RSTYPE_SHADOW];
+		strongrs.slope_scaled_depth_bias = rasterizers[RSTYPE_SHADOW].slope_scaled_depth_bias * float(1 << (gg_lvl - 3));
+		rasterizers[RSTYPE_SHADOW_GG_LOWRES_1 + gg_lvl - 1] = strongrs;
+		strongrs.cull_mode = CullMode::NONE;
+		rasterizers[RSTYPE_SHADOW_DOUBLESIDED_GG_LOWRES_1 + gg_lvl - 1] = strongrs;
+	}
+	static_assert(RSTYPE_SHADOW_GG_STRONG_5 == RSTYPE_SHADOW_GG_LOWRES_1 + 4 && RSTYPE_SHADOW_DOUBLESIDED_GG_STRONG_5 == RSTYPE_SHADOW_DOUBLESIDED_GG_LOWRES_1 + 4
+		&& RSTYPE_SHADOW_GG_LOCALCLIP_STRONG_5 == RSTYPE_SHADOW_GG_LOCALCLIP + 5 && RSTYPE_SHADOW_DOUBLESIDED_GG_LOCALCLIP_STRONG_5 == RSTYPE_SHADOW_DOUBLESIDED_GG_LOCALCLIP + 5,
+		"GGMAX BR-0063: the shadow bias rasterizer runs must stay contiguous");
 	// GGMAX BR-0062: the LOCAL light (spot / point / rect) copies of the four shadow rasterizers above with DEPTH CLIP ON -
 	// what the DX11 fork used for every shadow map (WickedRepo wiRenderer.cpp RSTYPE_SHADOW: DepthClipEnable = true). Upstream
 	// turned depth clip off for all shadow passes so that sun casters outside a cascade's depth slab are clamped instead of
@@ -3400,7 +3416,7 @@ void SetUpStates()
 	// business, so it differs by vendor. Depth clip ON caps z at 1 (DX11's numbers). Reported: on an NVIDIA GTX 1050
 	// (Pascal) DX12 a spot one floor up lit the room below through its walls and door while DX11 on the same laptop and DX12
 	// on an AMD RX 9060 XT blocked it (Lee, Naelurec "Galaxy Network"). The SUN keeps the states above unchanged.
-	for (int gg_lvl = 0; gg_lvl <= 3; ++gg_lvl)
+	for (int gg_lvl = 0; gg_lvl <= 5; ++gg_lvl) // BR-0063 round 5: + 4..5 = STRONG
 	{
 		RasterizerState cliprs = gg_lvl == 0 ? rasterizers[RSTYPE_SHADOW] : rasterizers[RSTYPE_SHADOW_GG_LOWRES_1 + gg_lvl - 1];
 		cliprs.depth_clip_enable = true;
@@ -4128,10 +4144,15 @@ float gg_spot_rim_face_scale = 0.577f;
 // light-only at Lee's view: near 10 floor 0 / blue wall 45; near 4 = 359 / 471 (14 px brighter in the whole frame); near 2
 // = 1,939 / 1,640; near 0.1 (stock) = 1,102,389 / 259,388. Absolute mode (spotnear > 0) is not capped (A/B).
 float gg_spot_shadow_near_cap = 4.0f;
+// GGMAX BR-0063 round 5: GG's per-level "Spot Shadow Softness" - 0 = Default (the cap above), > 0 = this cap instead (GG
+// units; 0.1 = DX11's near plane, the widest feather: hides acne on grazing-lit surfaces, lets light creep past thin walls).
+// Written every frame by GG; GG calls InvalidateLocalShadows when it changes (the near plane is not in the cache key).
+float gg_spot_shadow_near_cap_user = 0.0f;
 static float gg_SpotShadowNear(const LightComponent& light)
 {
 	const float gg_range = light.GetRange();
-	const float gg_near = gg_spot_shadow_near < 0 ? std::min(-gg_spot_shadow_near * gg_range, gg_spot_shadow_near_cap) : gg_spot_shadow_near;
+	const float gg_cap = gg_spot_shadow_near_cap_user > 0.0f ? gg_spot_shadow_near_cap_user : gg_spot_shadow_near_cap;
+	const float gg_near = gg_spot_shadow_near < 0 ? std::min(-gg_spot_shadow_near * gg_range, gg_cap) : gg_spot_shadow_near;
 	return clamp(gg_near, 0.01f, gg_range * 0.5f);
 }
 // The ONLY place that decides rim vs single map (UpdateVisibility's rect sizing). Everything after reads the rect shape.
@@ -4677,12 +4698,17 @@ int gg_sun_bias_level_override = -1;
 uint32_t gg_sun_bias_level_user = 0;
 static uint32_t gg_SunShadowBiasLevel(int resolution)
 {
-	if (gg_sun_bias_level_override >= 0) return (uint32_t)(gg_sun_bias_level_override > 3 ? 3 : gg_sun_bias_level_override);
+	if (gg_sun_bias_level_override >= 0) return (uint32_t)(gg_sun_bias_level_override > 5 ? 5 : gg_sun_bias_level_override);
 	if (!gg_sun_lowres_bias_enable) return 0u;	// harness `sunbias 0` = the stock DX11 -4 at every resolution, the level's slider included (A/B only)
 	uint32_t res_level = 0;
 	if (resolution > 0 && resolution < 1024)
 		res_level = resolution >= 512 ? 1u : (resolution >= 256 ? 2u : 3u);
-	const uint32_t lv = gg_sun_bias_level_user > res_level ? gg_sun_bias_level_user : res_level;
+	// BR-0063 round 5: user levels 4..5 (Sun Shadow Bias 5/6 = slope -8 / -16) are LOOSER than stock 0, so the tighter of the two
+	// is the resolution level whenever there is one (a 512..128 sun keeps the BR-0040 roof protection); at 1024+ they apply.
+	const uint32_t user = gg_sun_bias_level_user > 5 ? 5u : gg_sun_bias_level_user;
+	if (user >= 4)
+		return res_level > 0 ? res_level : user;
+	const uint32_t lv = user > res_level ? user : res_level;
 	return lv > 3 ? 3u : lv;
 }
 // GGMAX BR-0048: terrain chunks cast SUN shadows at the LOD the camera DRAWS them with (object.lod), not the
@@ -4724,7 +4750,7 @@ static inline uint32_t gg_LocalOpaqueShadowBiasLevel(const LightComponent& light
 {
 	const int own = light.GetShadowBiasLevel();
 	if (own >= 0)
-		return own > 3 ? 3u : (uint32_t)own;
+		return own > 5 ? 5u : (uint32_t)own; // BR-0063 round 5: 4..5 = Spotlight Bias 5/6 (slope -8 / -16)
 	const uint32_t ab = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
 	const uint32_t ds = gg_ds_shadow_bias_level > 3 ? 3u : gg_ds_shadow_bias_level;
 	return (doubleSidedPass && ds > ab) ? ds : ab;
@@ -4740,12 +4766,21 @@ static inline uint32_t gg_LocalOpaqueShadowBiasLevel(const LightComponent& light
 // 2026-12-09 TEST DEFAULT for Lee's manual check: range / 100 (light 538 = 10 units). Measured at near 10 + slope -0.5: wall
 // strip 21.5 -> 5.6, floor glow 35.4 -> 3.2, BUT acne stripes on grazing-lit faces (the old wide feather hid them). Stock = 0.1f.
 float gg_spot_shadow_near = -0.01f;
+// GGMAX BR-0063 round 5: GG's per-level "Point Shadow Bias" - < 0 = Default (the resolution rule below), 0..5 = the user's slope
+// level for every point light's casters (0 = -4, 1..3 = -2 / -1 / -0.5, 4..5 = -8 / -16), combined with the resolution level
+// exactly as the sun does (review): the TIGHTER of the two, so a cube face the atlas shrank to 128 / 64 / 32 keeps its BR-0044
+// leak protection, and 4..5 apply to faces at 256 and up. Written every frame by GG; GG calls InvalidateLocalShadows on a change.
+int gg_point_bias_level_user = -1;
 static uint32_t gg_PointShadowBiasLevel(int resolution)
 {
-	if (resolution <= 0 || resolution >= 256) return 0;
-	if (resolution >= 128) return 1;
-	if (resolution >= 64) return 2;
-	return 3;
+	uint32_t res_level = 0;
+	if (resolution > 0 && resolution < 256)
+		res_level = resolution >= 128 ? 1u : (resolution >= 64 ? 2u : 3u);
+	if (gg_point_bias_level_user < 0) return res_level;
+	const uint32_t user = gg_point_bias_level_user > 5 ? 5u : (uint32_t)gg_point_bias_level_user;
+	if (user >= 4)
+		return res_level > 0 ? res_level : user;
+	return user > res_level ? user : res_level;
 }
 
 void RenderMeshes(
@@ -5142,7 +5177,9 @@ void RenderMeshes(
 						// GGMAX BR-0062: a SPOT / RECT / POINT light's shadow - the depth-clip-ON twin (DX11 parity), with the
 						// BR-0044 low-res bias level when one is set (not for terrain chunks, as below). Fallback order keeps the
 						// depth clip first: (level, clip) -> (0, clip) -> (level, no clip) -> (0, no clip) = stock.
-						const uint32_t gg_lvl = (instancedBatch.gg_terrain || instancedBatch.gg_character) ? 0u : gg_sun_shadow_bias_level; // BR-0063: characters = DX11 -4
+						// BR-0063: characters = DX11 -4, or the light's own level when that is STRONGER (round 5: Spotlight Bias 5/6 = 4..5)
+						const uint32_t gg_lvl = instancedBatch.gg_terrain ? 0u
+							: (instancedBatch.gg_character ? (gg_sun_shadow_bias_level >= 4 ? gg_sun_shadow_bias_level : 0u) : gg_sun_shadow_bias_level);
 						const uint32_t gg_try[4][2] = { { gg_lvl, 1u }, { 0u, 1u }, { gg_lvl, 0u }, { 0u, 0u } };
 						for (const auto& gg_t : gg_try)
 						{

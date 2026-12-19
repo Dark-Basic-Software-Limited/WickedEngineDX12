@@ -266,6 +266,14 @@ struct alignas(16) ShaderTextureSlot
 	{
 		virtual_lod = max(0, virtual_lod);
 
+		// GGMAX BR-0011: a terrain chunk's virtual texture covers uv 0..1. A pixel ON the chunk border gets uv == 1.0 (or
+		// a hair outside 0..1: the visibility path rebuilds barycentrics from a camera ray) and "uv * virtual_tile_count"
+		// then lands one texel past the residency map: that out-of-range Load returns 0 = atlas tile (0,0), i.e. whatever
+		// page happens to live there - the single bright / wrong-coloured pixels along one chunk seam, coming and going
+		// as pages move. Clamp into the last texel (largest float below 1.0) so the border pixel samples its own tile's
+		// edge, as the inner pixels do; inside 0..1 nothing changes.
+		uv = clamp(uv, 0, 0.99999994);
+
 #ifdef SVT_FEEDBACK
 		[branch]
 		if (sparse_feedbackmap_descriptor >= 0)

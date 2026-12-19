@@ -51,7 +51,18 @@ namespace wi::terrain
 	extern std::atomic<uint32_t> gg_topology_shared_chunks;   // GGMAX 3.159: TERRAIN_GENPROF counters
 	extern std::atomic<uint32_t> gg_topology_unshared_chunks;
 	extern std::atomic<uint32_t> gg_topology_builds;
-	void gg_WaitVirtualTextureJob();      // GGMAX 2.94: join the async VT job before any external Terrain teardown
+	// GGMAX BR-0011: always-on chunk border check at merge (wiTerrain.cpp gg_ChunkEdgeCheckMerged). Main thread only.
+	extern uint32_t gg_edge_checked_pairs;   // neighbour edges compared since start
+	extern uint32_t gg_edge_mismatch_events; // compares that found a border vertex differing between two chunks
+	extern uint32_t gg_edge_open_pairs;      // chunk pairs whose shared border differed at their last compare
+	extern float gg_edge_max_diff;           // worst difference seen since start (world units)
+	extern char gg_edge_last[192];           // the last mismatch, as logged
+	extern bool gg_edge_quiet;               // harness self-test only: compare without writing the log line
+	struct Terrain;
+	void gg_ChunkEdgeCheckAll(Terrain& terrain); // the same compare over every chunk now (harness TERRAIN_EDGE_CHECK ALL)
+	bool gg_ChunkEdgeIsOpen(int ax, int az, int bx, int bz); // harness SELFTEST: is that pair open now
+	void gg_ChunkEdgeForget();                    // the chunks are gone: clear the open pairs
+	void gg_WaitVirtualTextureJob();     // GGMAX 2.94: join the async VT job before any external Terrain teardown
 	extern bool gg_skip_generation_update; // GGMAX 2.94f: set by the GG bridge from its idle gate; skips the ENGINE-side Generation_Update for the same frame
 	extern uint32_t gg_bake_resolution;   // GGMAX 3.02: per-chunk texture size in bake mode (0 = 256)
 	extern int gg_vt_writeback_interval;  // GGMAX 2.94d: VT tile-request round trip cadence in frames (1 = stock every-frame, 4 = default)

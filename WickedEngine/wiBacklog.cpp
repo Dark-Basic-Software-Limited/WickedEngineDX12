@@ -110,6 +110,13 @@ namespace wi::backlog
 	// report - the thing the dialog tells the tester to send - out of the file (in a test it sat ~250
 	// entries from eviction). Declared where it is used
 	// (wiApplication.cpp) rather than in wiBacklog.h, which nearly every file includes.
+	// GGMAX BR-0011: write log.txt now (a Warning is otherwise only written at a clean exit, and a tester who kills MAX
+	// after seeing the fault would lose it). Declared where used (wiTerrain.cpp). Rare callers only.
+	void gg_FlushLogfile()
+	{
+		internal_state.writeLogfile();
+	}
+
 	void FreezeLogfile()
 	{
 		internal_state.writeLogfile();

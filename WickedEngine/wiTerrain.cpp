@@ -29,6 +29,8 @@ namespace wi::scene
 	extern wi::unordered_map<wi::ecs::Entity, wi::ecs::Entity> gg_detail_render_mesh;
 }
 
+namespace wi::backlog { void gg_FlushLogfile(); } // GGMAX BR-0011 (wiBacklog.cpp)
+
 namespace wi::terrain
 {
 	// GGMAX 2.53: generation-center override (see wiTerrain.h) — written by the game's
@@ -63,6 +65,18 @@ namespace wi::terrain
 	std::atomic<uint32_t> gg_topology_shared_chunks{ 0 };   // chunk meshes created with the shared topology
 	std::atomic<uint32_t> gg_topology_unshared_chunks{ 0 }; // ... without it (flag off, or Matches() failed)
 	std::atomic<uint32_t> gg_topology_builds{ 0 };          // shared topologies built
+	// GGMAX BR-0011: see wiTerrain.h and gg_ChunkEdgeCheckMerged
+	uint32_t gg_edge_checked_pairs = 0;
+	uint32_t gg_edge_mismatch_events = 0;
+	uint32_t gg_edge_open_pairs = 0;
+	float gg_edge_max_diff = 0;
+	char gg_edge_last[192] = "none";
+	bool gg_edge_quiet = false;
+	static wi::vector<std::pair<Chunk, Chunk>> gg_edge_open;     // pairs (lower chunk first) that differed at their last compare
+	static uint32_t gg_edge_log_lines = 0;                       // log lines written since the last Generation_Restart (capped)
+	static wi::Timer gg_edge_restart_timer;                      // seconds since the last Generation_Restart (level load)
+	static uint32_t gg_edge_merges_since_restart = 0;
+	static uint32_t gg_edge_log_lines_session = 0;               // ... and since start (a Terrain Generator slider restarts often)
 
 	// GGMAX 2.60: skip grass seeding/creation at chunk generation. The Terrain Generator
 	// sets it (user request): grass is invisible at generator view distances, it carries a
@@ -2097,6 +2111,11 @@ namespace wi::terrain
 	{
 		SetGenerationStarted(true);
 		Generation_Cancel();
+		gg_edge_restart_timer.record(); // GGMAX BR-0011: border-check timestamps count from here (level load)
+		gg_edge_merges_since_restart = 0;
+		gg_edge_log_lines = 0;
+		gg_edge_open.clear();
+		gg_edge_open_pairs = 0;
 		// GGMAX 1.45: the async VT job may still be running (it holds raw VT pointers via
 		// virtual_textures_in_use and allocates/steals from the atlas). Freeing every VT
 		// below while it runs is a use-after-free — the pre-existing travel-churn /
@@ -2239,6 +2258,133 @@ namespace wi::terrain
 		}
 	}
 
+	// GGMAX BR-0011: always-on border check. A dotted crack (sky showing through, single pixels along one chunk border)
+	// can only appear where two neighbouring chunk meshes disagree about a shared border vertex. Every chunk merged this
+	// frame has its 4 borders compared with the neighbours already in the scene: the 131 border vertices of each side
+	// must sit at bit-identical world positions. CPU only, only for chunks merged this frame (~4 x 131 compares each).
+	// A neighbour flagged for rebuild (invalidated) is skipped - it is compared when it merges. A difference writes one
+	// log line (capped per level load) and is kept as an OPEN pair until a later merge of either chunk matches again,
+	// so the harness (TERRAIN_EDGE_CHECK) can tell a transient from a crack that stays.
+	// fullCheck (harness ALL): every live chunk is in `merged`; a pair that was already open is not a new event and
+	// writes no new log line (polling ALL must not turn one crack into many).
+	static void gg_ChunkEdgeCheckMerged(Terrain& terrain, const wi::vector<Chunk>& merged, bool fullCheck = false)
+	{
+		if (terrain.scene == nullptr)
+			return;
+		Scene& sc = *terrain.scene;
+		const wi::vector<std::pair<Chunk, Chunk>> wasOpen = gg_edge_open; // usually empty
+		// forget open pairs that involve a chunk merged now (re-evaluated below) or a chunk that has gone
+		for (size_t i = 0; i < gg_edge_open.size();)
+		{
+			const Chunk& a = gg_edge_open[i].first;
+			const Chunk& b = gg_edge_open[i].second;
+			bool drop = terrain.chunks.find(a) == terrain.chunks.end() || terrain.chunks.find(b) == terrain.chunks.end();
+			for (const Chunk& m : merged)
+				drop = drop || m == a || m == b;
+			if (drop) { gg_edge_open[i] = gg_edge_open.back(); gg_edge_open.pop_back(); }
+			else i++;
+		}
+		constexpr int W = chunk_width;
+		for (const Chunk& c : merged)
+		{
+			auto ait = terrain.chunks.find(c);
+			if (ait == terrain.chunks.end() || ait->second.entity == INVALID_ENTITY || ait->second.invalidated || ait->second.merge_pending)
+				continue; // flagged for rebuild / rebuilt but not merged yet: compared when its rebuild merges (either side - review)
+			const MeshComponent* am = sc.meshes.GetComponent(ait->second.entity);
+			if (am == nullptr || am->vertex_positions.size() != size_t(W * W))
+				continue;
+			for (int e = 0; e < 4; ++e) // 0 = -x, 1 = +x, 2 = -z, 3 = +z
+			{
+				Chunk n = c;
+				n.x += (e == 0 ? -1 : e == 1 ? 1 : 0);
+				n.z += (e == 2 ? -1 : e == 3 ? 1 : 0);
+				auto nit = terrain.chunks.find(n);
+				if (nit == terrain.chunks.end() || nit->second.entity == INVALID_ENTITY || nit->second.invalidated || nit->second.merge_pending)
+					continue;
+				// both merged this frame: compare that pair once (from the lower chunk)
+				bool bothMerged = fullCheck;
+				for (size_t mi = 0; !bothMerged && mi < merged.size(); ++mi)
+					bothMerged = merged[mi] == n;
+				if (bothMerged && (n.x < c.x || (n.x == c.x && n.z < c.z)))
+					continue;
+				const MeshComponent* bm = sc.meshes.GetComponent(nit->second.entity);
+				if (bm == nullptr || bm->vertex_positions.size() != size_t(W * W))
+					continue;
+				const XMFLOAT3& ap = ait->second.position;
+				const XMFLOAT3& bp = nit->second.position;
+				int diffs = 0; float worst = 0; int worstI = 0;
+				for (int i = 0; i < W; ++i)
+				{
+					// this chunk's border vertex i and the neighbour's vertex on the opposite border
+					int ia, ib;
+					if (e == 0) { ia = 0 + i * W; ib = (W - 1) + i * W; }
+					else if (e == 1) { ia = (W - 1) + i * W; ib = 0 + i * W; }
+					else if (e == 2) { ia = i + 0 * W; ib = i + (W - 1) * W; }
+					else { ia = i + (W - 1) * W; ib = i + 0 * W; }
+					const XMFLOAT3& a = am->vertex_positions[ia];
+					const XMFLOAT3& b = bm->vertex_positions[ib];
+					const float ax = ap.x + a.x, ay = ap.y + a.y, az = ap.z + a.z;
+					const float bx = bp.x + b.x, by = bp.y + b.y, bz = bp.z + b.z;
+					if (ax != bx || ay != by || az != bz)
+					{
+						diffs++;
+						const float d = std::max(std::abs(ay - by), std::max(std::abs(ax - bx), std::abs(az - bz)));
+						if (d >= worst) { worst = d; worstI = i; }
+					}
+				}
+				gg_edge_checked_pairs++;
+				if (diffs == 0)
+					continue;
+				const bool lower = c.x < n.x || (c.x == n.x && c.z < n.z);
+				const std::pair<Chunk, Chunk> pr = lower ? std::make_pair(c, n) : std::make_pair(n, c);
+				gg_edge_open.push_back(pr);
+				gg_edge_max_diff = std::max(gg_edge_max_diff, worst);
+				if (fullCheck && std::find(wasOpen.begin(), wasOpen.end(), pr) != wasOpen.end())
+					continue; // the same crack, already counted and logged
+				gg_edge_mismatch_events++;
+				const int vi = (e == 0) ? 0 + worstI * W : (e == 1) ? (W - 1) + worstI * W : (e == 2) ? worstI : worstI + (W - 1) * W;
+				const XMFLOAT3& wv = am->vertex_positions[vi];
+				snprintf(gg_edge_last, sizeof(gg_edge_last),
+					"chunk(%d,%d)/(%d,%d) %d of %d border verts differ, worst %.4f at x=%.0f z=%.0f, %s frame %llu, %.1f s and %u merges after the terrain (re)start",
+					c.x, c.z, n.x, n.z, diffs, W, worst, ap.x + wv.x, ap.z + wv.z, fullCheck ? "full check" : "at merge",
+					(unsigned long long)wi::graphics::GetDevice()->GetFrameCount(), gg_edge_restart_timer.elapsed_seconds(), gg_edge_merges_since_restart);
+				gg_edge_last[sizeof(gg_edge_last) - 1] = 0;
+				if (gg_edge_log_lines < 20 && gg_edge_log_lines_session < 100 && !gg_edge_quiet)
+				{
+					gg_edge_log_lines++;
+					gg_edge_log_lines_session++;
+					wi::backlog::post(std::string("GGMAX BR-0011 terrain border mismatch: ") + gg_edge_last, wi::backlog::LogLevel::Warning);
+					wi::backlog::gg_FlushLogfile(); // into log.txt now, not only at a clean exit (review)
+				}
+			}
+		}
+		gg_edge_open_pairs = (uint32_t)gg_edge_open.size();
+	}
+	// GGMAX BR-0011: harness TERRAIN_EDGE_CHECK ALL - the same compare over every chunk in the scene right now (catches a
+	// border that changed without a merge). Main thread, generator idle (the caller cancels it).
+	void gg_ChunkEdgeCheckAll(Terrain& terrain)
+	{
+		wi::vector<Chunk> all;
+		for (auto& [c, cd] : terrain.chunks)
+			if (cd.entity != INVALID_ENTITY)
+				all.push_back(c);
+		gg_ChunkEdgeCheckMerged(terrain, all, true);
+	}
+	// GGMAX BR-0011: is this pair (either order) open right now - the harness SELFTEST judges only the pair it nudged
+	bool gg_ChunkEdgeIsOpen(int ax, int az, int bx, int bz)
+	{
+		for (auto& [a, b] : gg_edge_open)
+			if ((a.x == ax && a.z == az && b.x == bx && b.z == bz) || (a.x == bx && a.z == bz && b.x == ax && b.z == az))
+				return true;
+		return false;
+	}
+	// GGMAX BR-0011: the terrain's chunks are gone (shutdown / GG clearing them) - nothing can be open
+	void gg_ChunkEdgeForget()
+	{
+		gg_edge_open.clear();
+		gg_edge_open_pairs = 0;
+	}
+
 	void Terrain::Generation_Update(const CameraComponent& camera)
 	{
 		if (wi::jobsystem::IsBusy(generator->workload))
@@ -2331,6 +2477,7 @@ namespace wi::terrain
 				}
 			}
 			chunks.clear();
+			gg_ChunkEdgeForget(); // GGMAX BR-0011
 			virtual_textures_in_use.clear();
 			gg_DetailShutdown(scene); // GGMAX PROTOTYPE (BR-0009 round 7/8): see Generation_Restart
 			return;
@@ -2374,8 +2521,12 @@ namespace wi::terrain
 
 		// GGMAX: everything the (now idle) generator produced is live in the main scene —
 		// lift the merge_pending flags so mesh-baking consumers may process these chunks
+		static wi::vector<Chunk> gg_edge_merged; // GGMAX BR-0011: chunks merged by this pass, for gg_ChunkEdgeCheckMerged
+		gg_edge_merged.clear();
 		for (auto it = chunks.begin(); it != chunks.end(); it++)
 		{
+			if (it->second.merge_pending)
+				gg_edge_merged.push_back(it->first);
 			// GGMAX 3.159 (BR-0009 FPS, review A1): a chunk merged THIS frame gets the game's LOD bias before the LOD
 			// is computed (RunObjectUpdateSystem runs after this), not one frame late at terrain.lod_bias - no pop.
 			if (it->second.merge_pending && gg_chunk_lod_bias_fn != nullptr)
@@ -2398,6 +2549,11 @@ namespace wi::terrain
 					gg_dr->second.dirty = true;
 			}
 			it->second.merge_pending = false;
+		}
+		if (!gg_edge_merged.empty())
+		{
+			gg_edge_merges_since_restart++;
+			gg_ChunkEdgeCheckMerged(*this, gg_edge_merged); // GGMAX BR-0011
 		}
 
 		chunk_scale_rcp = 1.0f / chunk_scale;

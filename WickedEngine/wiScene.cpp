@@ -6173,7 +6173,30 @@ namespace wi::scene
 					// exhausted the first tripwire's cap with false positives) are excluded.
 					const bool gg_matrix_garbage = std::isfinite(gg_mesh_r) && gg_mesh_r < 300000.0f &&
 						(gg_r > 400000.0f || gg_c.y > 250000.0f || gg_c.y < -250000.0f);
-					if (gg_nan || gg_matrix_garbage)
+					// GGMAX 12-20 (Lee: "skip parked objects in the engine check"): GameGuru hides objects by PARKING them
+					// far outside the world - the AI debug-ray visual and the EBE tool objects at -999999 on every axis,
+					// hidden Behavior markers at (0,-999999,0), hidden group masters at y -500000, Character Creator
+					// previews at 500000 on every axis, and collected pickups at their world position -999999 on every
+					// axis. That is not corruption, but every Test Level with characters wrote corrupt_geometry.txt next
+					// to the exe (a public alpha install got one on the first Test Level).
+					// Parked = the object's OWN box (mesh AABB x world matrix, before the armature merge above - a
+					// collected clone shares its master's armature, parked at +100000, which stretches the merged box
+					// to r ~962k) is small (r < the 300000 "giant by design" limit), lies WHOLLY beyond 250000 on some
+					// axis, and within 2,000,000 (an absurd translation is still reported) - so any small object far out
+					// is skipped, not only a park. Computed only for an object that already looks like garbage.
+					// Replay of the build area's 1500 recorded hits: 1462 skipped (4 of them small unnamed far objects, not
+					// parks); still reported: 2 NaN, and a planet ring scaled 600x/640x near the world (36, user content).
+					bool gg_parked = false;
+					if (!gg_nan && gg_matrix_garbage)
+					{
+						const AABB gg_own = mesh.aabb.transform(transform.world);
+						const XMFLOAT3 gg_oc = gg_own.getCenter();
+						const float gg_or = gg_own.getRadius();
+						const float gg_far = std::max(fabsf(gg_oc.x), std::max(fabsf(gg_oc.y), fabsf(gg_oc.z)));
+						gg_parked = std::isfinite(gg_or) && std::isfinite(gg_far) && gg_or < 300000.0f &&
+							(gg_far - gg_or) > 250000.0f && gg_far < 2000000.0f;
+					}
+					if (gg_nan || (gg_matrix_garbage && !gg_parked))
 					{
 						static std::atomic<uint32_t> gg_trip_count{ 0 };
 						const uint32_t gg_n = gg_trip_count.fetch_add(1);

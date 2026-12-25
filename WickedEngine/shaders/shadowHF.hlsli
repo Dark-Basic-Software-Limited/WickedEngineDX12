@@ -310,7 +310,8 @@ static const float2 gg_feather_taps[8] =
 
 // GGMAX 2026-12-09: the body of shadow_2D_feathered, taking the ATLAS uv and its clamp rect directly so the wide-spot RIM maps
 // (whose tiles are not equal slices) share the exact same compare. shadow_2D_feathered is unchanged in behaviour.
-inline half3 gg_shadow_feathered_atlas(in float z, in float2 shadow_uv, in float4 uv_clamping, in uint cascade, in float camera_distance)
+// GGMAX BR-0063 round 6: max_scale can only WIDEN the feather (sun only - gg_sun_feather_scale); the default never applies.
+inline half3 gg_shadow_feathered_atlas(in float z, in float2 shadow_uv, in float4 uv_clamping, in uint cascade, in float camera_distance, in float max_scale = 65536.0)
 {
 	Texture2D texture_shadowatlas_f = bindless_textures[descriptor_index(GetFrame().texture_shadowatlas_index)];
 
@@ -321,7 +322,9 @@ inline half3 gg_shadow_feathered_atlas(in float z, in float2 shadow_uv, in float
 	interp.zw = 1 - interp.xy;
 	interp = interp.zxzx * interp.wwyy;
 
-	const float scaleFactor = 65536.0 / (cascade + 1u); // feather widens per cascade (DX11 constant, D32-scale)
+	// BR-0063 round 6: a widened feather (max_scale below 65536) never exceeds the receiver's own distance to the slot's near edge
+	// (1 - z), where casters outside the slot are clamped - so they still shade it fully. The default is not affected.
+	const float scaleFactor = min(65536.0 / (cascade + 1u), max(max_scale, rcp(max(1 - z, 1.0 / 65536.0)))); // feather widens per cascade (DX11 constant, D32-scale)
 	// GGMAX 2.07f: the distance-stepped tap count is the DX11 DIRECTIONAL formula. DX11's
 	// SPOT path (shadowCascadeSpot) used a FIXED 9-tap kernel — no stepping. Applying the
 	// stepping to spots (2.07e) created visible brightness DIVIDES along iso-camera-distance
@@ -359,11 +362,24 @@ inline half3 gg_shadow_feathered_atlas(in float z, in float2 shadow_uv, in float
 	return shadow;
 }
 
-inline half3 shadow_2D_feathered(in ShaderEntity light, in float z, in float2 shadow_uv, in uint cascade, in float camera_distance)
+inline half3 shadow_2D_feathered(in ShaderEntity light, in float z, in float2 shadow_uv, in uint cascade, in float camera_distance, in float max_scale = 65536.0)
 {
 	shadow_uv.x += cascade;
 	shadow_uv = mad(shadow_uv, light.shadowAtlasMulAdd.xy, light.shadowAtlasMulAdd.zw);
-	return gg_shadow_feathered_atlas(z, shadow_uv, shadow_border_clamp(light, cascade), cascade, camera_distance);
+	return gg_shadow_feathered_atlas(z, shadow_uv, shadow_border_clamp(light, cascade), cascade, camera_distance, max_scale);
+}
+
+// GGMAX BR-0063 round 6: "Sun Shadow Softness". The feather above is a fixed fraction (1/65536) of the cascade's depth range.
+// The DX11 fork's range was ~1.3 x the camera far distance (or GG's fWickedMaxCenterTest) for every cascade; this engine fits it to the cascade (8 x its
+// radius), so the same constant hides far less self-shadow acne in world units. GG sends the feather it wants in WORLD units
+// (0 = Default = the constant above); an ortho matrix's depth row has length 1 / range, which turns it into a depth scale.
+// ONE width for every slot, not x (cascade + 1) as DX11: up to 3 character slots come before the sun cascades here, so the slot
+// index says nothing about distance and the softness would jump as characters come into view. Never narrower than the
+// default, and at most 1/16 of the slot's depth range (a character's slot is only a few hundred units deep).
+inline float gg_sun_feather_scale(in float4x4 cascade_projection)
+{
+	const float feather = f16tof32(GetFrame().giboost_packed >> 16u);
+	return feather > 0 ? max(rcp(feather * length(cascade_projection[2].xyz)), 16.0) : 65536.0;
 }
 
 // GGMAX 2026-12-09 wide-spot RIM shadows (ENTITY_FLAG_LIGHT_SPOT_RIMSHADOW; C++ wiRenderer.cpp gg_spot_rim_shadow_deg and

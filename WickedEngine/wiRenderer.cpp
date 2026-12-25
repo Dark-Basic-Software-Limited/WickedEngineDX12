@@ -1394,6 +1394,9 @@ static bool delayedShadowCascadesEnabled = false;
 // DEFAULT 0 (stock): bracketing 0-64 ULPs on the neck-flicker repro showed no measurable
 // change at 1Hz sampling — kept as experiment infrastructure until a 60fps-eye verdict.
 float gg_shadow_receiver_bias = 0.0f;
+// GGMAX BR-0063 round 6: GG's per-level "Sun Shadow Softness" as the sun shadow feather in GG units, the same for
+// every cascade and character slot (limits: shadowHF.hlsli gg_sun_feather_scale). 0 = Default. Receiver side only: no shadow map changes, nothing to invalidate.
+float gg_sun_shadow_feather = 0.0f;
 // GGMAX 1.62: tangent-frame visualization mode for skinned normal-map flicker forensics.
 // 0=off, 1=world tangent, 2=vertex normal, 3=bumped normal, 4=handedness, 5=map sample.
 // Set from the game harness (SET_TANGENTVIS); object PS early-outs with the debug color.
@@ -7067,7 +7070,7 @@ void UpdatePerFrameData(
 		frameCB.vxgi.clipmaps[i].voxelSize = scene.vxgi.clipmaps[i].voxelsize;
 	}
 
-	frameCB.giboost_packed = wi::math::pack_half2(GetGIBoost(), 0);
+	frameCB.giboost_packed = wi::math::pack_half2(GetGIBoost(), std::min(std::max(gg_sun_shadow_feather, 0.0f), 1000.0f)); // y: GGMAX BR-0063 round 6 (shadowHF.hlsli gg_sun_feather_scale)
 
 	if (scene.weather.rain_amount > 0)
 	{

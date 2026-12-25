@@ -178,6 +178,7 @@ namespace wi::renderer
 	// Point Shadow Bias -> every point light's slope level (-1 = Default = the BR-0044 resolution rule; 0..5). GG calls
 	// InvalidateLocalShadows when either changes. Sun / spot levels 4..5 = slope -8 / -16 (STRONGER than stock -4).
 	extern float gg_spot_shadow_near_cap_user;
+	extern float gg_sun_shadow_feather; // GGMAX BR-0063 round 6: per-level Sun Shadow Softness, GG units (0 = Default)
 	extern int gg_point_bias_level_user;
 	// GGMAX 2026-12-09 (Lee: "I love the RIM idea"): a SPOT whose FULL cone is wider than this many degrees draws its shadow
 	// into a light-aligned centre map (90 deg, on the light's axis) + 4 rim maps (the forward halves of the 4 side faces),

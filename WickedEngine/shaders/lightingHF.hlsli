@@ -137,7 +137,7 @@ inline void light_directional(in ShaderEntity light, in Surface surface, inout L
 					light_color *= shadow_2D(light, shadow_pos.z, shadow_uv.xy, cascade);
 					break;
 #else
-					const half3 shadow_main = shadow_2D_feathered(light, shadow_pos.z, shadow_uv.xy, cascade, gg_camera_distance); // GGMAX 1.58
+					const half3 shadow_main = shadow_2D_feathered(light, shadow_pos.z, shadow_uv.xy, cascade, gg_camera_distance, gg_sun_feather_scale(cascade_projection)); // GGMAX 1.58, BR-0063 r6
 					
 					// If we are on cascade edge threshold and not the last cascade, then fallback to a larger cascade:
 					[branch]
@@ -145,7 +145,8 @@ inline void light_directional(in ShaderEntity light, in Surface surface, inout L
 					{
 						// Project into next shadow cascade (no need to divide by .w because ortho projection!):
 						cascade += 1;
-						shadow_pos = mul(load_entitymatrix(light.GetMatrixIndex() + cascade), float4(surface.P, 1)).xyz;
+						const float4x4 gg_next_projection = load_entitymatrix(light.GetMatrixIndex() + cascade);
+						shadow_pos = mul(gg_next_projection, float4(surface.P, 1)).xyz;
 						shadow_pos.z += GetFrame().gg_shadow_receiver_bias; // GGMAX 1.57
 						shadow_uv = clipspace_to_uv(shadow_pos);
 						// GGMAX 1.59c: only blend when the pixel actually lies INSIDE the next cascade.
@@ -157,7 +158,7 @@ inline void light_directional(in ShaderEntity light, in Surface surface, inout L
 						[branch]
 						if (is_saturated(shadow_uv))
 						{
-							const half3 shadow_fallback = shadow_2D_feathered(light, shadow_pos.z, shadow_uv.xy, cascade, gg_camera_distance); // GGMAX 1.58
+							const half3 shadow_fallback = shadow_2D_feathered(light, shadow_pos.z, shadow_uv.xy, cascade, gg_camera_distance, gg_sun_feather_scale(gg_next_projection)); // GGMAX 1.58, BR-0063 r6
 							light_color *= lerp(shadow_main, shadow_fallback, cascade_fade);
 						}
 						else

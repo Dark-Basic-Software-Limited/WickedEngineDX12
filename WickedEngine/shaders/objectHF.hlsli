@@ -712,9 +712,16 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 
 
 #ifdef OBJECTSHADER_USE_NORMAL
+#ifndef PREPASS
+	// GGMAX BR-0067: the triangle's own normal towards the viewer (derivatives taken here, outside the branch)
+	const float3 gg_geonormal = cross(ddx(surface.P), ddy(surface.P));
+#endif // PREPASS
 	if (is_frontface == false)
 	{
 		input.nor = -input.nor;
+#ifndef PREPASS
+		surface.gg_backface_geonormal = (half3)(normalize(gg_geonormal) * (dot(gg_geonormal, surface.V) < 0 ? -1.0 : 1.0));
+#endif // PREPASS
 	}
 	surface.N = normalize(input.nor);
 	surface.facenormal = surface.N;

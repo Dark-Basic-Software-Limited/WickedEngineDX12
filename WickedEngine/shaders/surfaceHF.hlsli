@@ -107,6 +107,9 @@ struct Surface
 	// oceanSurfacePS / objectPS_voxelizer / the raytracers all init() a Surface and then light it,
 	// so testing material bits there would be reading uninitialised memory.
 	bool gg_weapon_shadow;
+	// GGMAX BR-0067: BACK faces only (leaves and other double-sided cards seen from behind): the triangle's own normal, turned
+	// towards the viewer. 0 = a front face, or a path that does not fill it. See BRDF_GetSpecular.
+	half3 gg_backface_geonormal;
 
 	// These will be computed when calling Update():
 	half NdotV;				// cos(angle between normal and view vector)
@@ -163,6 +166,7 @@ struct Surface
 		gi_applied = false;
 		capsuleshadow_disabled = true;
 		gg_weapon_shadow = false; // GGMAX 2.14 — must default OFF for every init()-only path
+		gg_backface_geonormal = 0; // GGMAX BR-0067
 
 		uid_validate = 0;
 		hit_depth = 0;
@@ -269,7 +273,9 @@ struct Surface
 		clearcoat.roughness = saturate(clearcoat.roughness);
 #endif // CLEARCOAT
 
-		NdotV = saturate(dot(N, V) + 1e-5);
+		// GGMAX BR-0067: abs() as the DX11 fork (WickedRepo brdf.hlsli). Smoothed normals and normal maps can point away from
+		// the viewer; without abs that gave NdotV = 1e-5, the grazing limit, and a white glare on leaves with the sun behind.
+		NdotV = saturate(abs(dot(N, V)) + 1e-5);
 		
 #ifdef CARTOON
 		F = F_Schlick(f0, NdotV);
@@ -286,7 +292,7 @@ struct Surface
 #endif // SHEEN
 
 #ifdef CLEARCOAT
-		float clearcoatNdotV = saturate(dot(clearcoat.N, V) + 1e-5);
+		float clearcoatNdotV = saturate(abs(dot(clearcoat.N, V)) + 1e-5); // GGMAX BR-0067: abs() as DX11
 #ifdef CARTOON
 		clearcoat.F = F_Schlick(f0, clearcoatNdotV);
 #else

@@ -155,6 +155,12 @@ struct SurfaceToLight
 
 half3 BRDF_GetSpecular(in Surface surface, in SurfaceToLight surface_to_light)
 {
+	// GGMAX BR-0067: a leaf seen from behind cannot mirror a light that is on its other side - its smoothed normal says it can,
+	// and near the sun that is a white highlight. Back faces only: the vector is 0 on front faces, so nothing changes there.
+	[branch]
+	if (dot(surface.gg_backface_geonormal, surface_to_light.L) < 0)
+		return 0;
+
 #ifdef ANISOTROPIC
 	half D = D_GGX_Anisotropic(surface.aniso.at, surface.aniso.ab, surface_to_light.TdotH, surface_to_light.BdotH, surface_to_light.NdotH);
 	half Vis = V_SmithGGXCorrelated_Anisotropic(surface.aniso.at, surface.aniso.ab, surface.aniso.TdotV, surface.aniso.BdotV,

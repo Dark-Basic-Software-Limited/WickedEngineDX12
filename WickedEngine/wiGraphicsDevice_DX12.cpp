@@ -144,6 +144,8 @@ static std::mutex gg_vram_mutex;
 static std::map<const void*, GGVramRec>* gg_vram_live = nullptr;
 static D3D12MA::Allocator* gg_vram_allocator = nullptr;
 std::atomic<unsigned long long> gg_vram_swapchain_bytes{ 0 };
+// GGMAX BR-0037: how often an existing swapchain was rebuilt (ResizeBuffers) - read by the game's harness
+std::atomic<unsigned int> gg_swapchain_rebuilds{ 0 };
 
 // GGMAX 1.77: driver-usage marks. QueryVideoMemoryInfo (via D3D12MA's Budget) reports what the
 // PROCESS holds in local video memory, which includes everything the resource census cannot see.
@@ -4038,6 +4040,7 @@ std::mutex queue_locker;
 		else
 		{
 			// Resize swapchain:
+			gg_swapchain_rebuilds.fetch_add(1, std::memory_order_relaxed); // GGMAX BR-0037
 			dx12_check(internal_state->swapChain->ResizeBuffers(
 				desc->buffer_count,
 				desc->width,

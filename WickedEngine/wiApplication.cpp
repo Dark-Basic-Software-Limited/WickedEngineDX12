@@ -52,6 +52,7 @@ namespace wi::graphics
 	bool gg_CreateDredFlagFile();
 }
 namespace wi::backlog { void FreezeLogfile(); } // GGMAX 3.141 (wiBacklog.cpp)
+namespace wi { bool gg_vsync_always_rebuild = false; } // GGMAX BR-0037: harness A/B, true = rebuild on every VSync event
 #endif // PLATFORM_WINDOWS_DESKTOP
 
 namespace wi
@@ -1065,6 +1066,13 @@ namespace wi
 #endif // PLATFORM_PS5
 
 		swapChainVsyncChangeEvent = wi::eventhandler::Subscribe(wi::eventhandler::EVENT_SET_VSYNC, [this](uint64_t userdata) {
+			// GGMAX BR-0037: GameGuru re-applies VSync with every settings change (each tick of any Tab-Tab
+			// slider), and this rebuilt the swapchain every time: a GPU drain + ResizeBuffers + SetColorSpace1
+			// for a value that had not changed. On a full-screen window that can take the display out of and back
+			// into direct flip on each tick (a tester's NVIDIA screen went black until he left the game, while
+			// recordings stayed clean). Rebuild only when the value really changes.
+			if (swapChain.IsValid() && swapChain.desc.vsync == (userdata != 0) && !gg_vsync_always_rebuild)
+				return;
 			SwapChainDesc desc = swapChain.desc;
 			desc.vsync = userdata != 0;
 			bool success = graphicsDevice->CreateSwapChain(&desc, nullptr, &swapChain);

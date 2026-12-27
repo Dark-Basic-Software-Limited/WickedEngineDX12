@@ -1397,6 +1397,10 @@ float gg_shadow_receiver_bias = 0.0f;
 // GGMAX BR-0063 round 6: GG's per-level "Sun Shadow Softness" as the sun shadow feather in GG units, the same for
 // every cascade and character slot (limits: shadowHF.hlsli gg_sun_feather_scale). 0 = Default. Receiver side only: no shadow map changes, nothing to invalidate.
 float gg_sun_shadow_feather = 0.0f;
+// GGMAX BR-0068: GG's per-level "Point Shadow Softness" as a multiple of the point shadow compare's receiver cushion: shadow_cube
+// (and DX11's shadowCube) take the receiver 1.1% nearer the light (0.989). Applied through the cube depth remap below, so no shader
+// or constant buffer changes; 1 (default) = the stock remap, bit for bit. Receiver side only: nothing to invalidate.
+float gg_point_shadow_cushion_scale = 1.0f;
 // GGMAX 1.62: tangent-frame visualization mode for skinned normal-map flicker forensics.
 // 0=off, 1=world tangent, 2=vertex normal, 3=bumped normal, 4=handedness, 5=map sample.
 // Set from the game harness (SET_TANGENTVIS); object PS early-outs with the debug color.
@@ -7939,7 +7943,13 @@ void UpdatePerFrameData(
 				const float NearZ = std::max(1.0f, light.GetRange()); // watch out: reversed depth buffer!
 				const float fRange = FarZ / (FarZ - NearZ);
 				const float cubemapDepthRemapNear = fRange;
-				const float cubemapDepthRemapFar = -fRange * NearZ;
+				float cubemapDepthRemapFar = -fRange * NearZ;
+				if (gg_point_shadow_cushion_scale != 1.0f)
+				{
+					// GGMAX BR-0068: the shader divides this by (distance * 0.989); * 0.989 / k makes that distance * k instead.
+					const float k = 1.0f - 0.011f * std::min(std::max(gg_point_shadow_cushion_scale, 0.0f), 8.0f);
+					cubemapDepthRemapFar *= 0.989f / k;
+				}
 				shaderentity.SetCubeRemapNear(cubemapDepthRemapNear);
 				shaderentity.SetCubeRemapFar(cubemapDepthRemapFar);
 			}

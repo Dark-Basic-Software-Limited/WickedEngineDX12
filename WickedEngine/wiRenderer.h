@@ -164,6 +164,7 @@ namespace wi::renderer
 	// ticked - closes the leak at a thin wall's base (A/B: SET_SHADOW_RES dsbias 0-3, 0 = stock).
 	extern uint32_t gg_ds_shadow_bias_level;
 	// GGMAX 2026-12-09: the level a GG light's "Spotlight Bias" = Default resolves to (3 = -0.5 = the Double-Sided tick's level;
+	// BR-0068: written every frame by GG from the level's Spot Shadow Bias, 0..5;
 	// harness SET_SHADOW_RES spotdefbias 0-3). Lights with their own level (LightComponent::SetShadowBiasLevel) ignore the tick's bias.
 	extern uint32_t gg_spot_default_bias_level;
 	// GGMAX BR-0063: GG character objects (ObjectComponent::IsGGCharacter) cast into SPOT / RECT shadow maps with DX11's -4 slope whatever the light's
@@ -180,6 +181,7 @@ namespace wi::renderer
 	extern float gg_spot_shadow_near_cap_user;
 	extern float gg_sun_shadow_feather; // GGMAX BR-0063 round 6: per-level Sun Shadow Softness, GG units (0 = Default)
 	extern int gg_point_bias_level_user;
+	extern float gg_point_shadow_cushion_scale; // GGMAX BR-0068: per-level Point Shadow Softness, x the 1.1% receiver cushion (1 = stock / DX11)
 	// GGMAX 2026-12-09 (Lee: "I love the RIM idea"): a SPOT whose FULL cone is wider than this many degrees draws its shadow
 	// into a light-aligned centre map (90 deg, on the light's axis) + 4 rim maps (the forward halves of the 4 side faces),
 	// packed in one 3N x N strip, instead of ONE perspective map whose FOV = the cone. 0 = off = stock single map (DX11).

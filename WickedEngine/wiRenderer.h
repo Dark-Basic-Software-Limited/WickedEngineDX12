@@ -1717,6 +1717,10 @@ namespace wi::renderer
 	extern bool gg_wetmap_updates_enabled;
 	extern int gg_terrain_wetmap_cull;               // GGMAX 3.159 (BR-0009 FPS): skip terrain wetmaps that cannot change
 	extern float gg_terrain_wetmap_wave_bound;
+	extern int gg_terrain_wetmap_interval;           // GGMAX 3.175: chunks the water surface cannot touch: once in this many frames
+	extern std::atomic<uint64_t> gg_dbg_wetmap_waiting;
+	extern int gg_grass_wetmap_dry_once;             // GGMAX 3.175: force-dry a grass system once, not every frame
+	extern std::atomic<uint64_t> gg_dbg_wetmap_hair_dispatched, gg_dbg_wetmap_hair_vertices, gg_dbg_wetmap_hair_skipped;
 	extern int gg_terrain_reflection_lod_offset; // GGMAX 3.159 (BR-0009 FPS)
 	extern std::atomic<uint64_t> gg_dbg_wetmap_dispatched, gg_dbg_wetmap_vertices, gg_dbg_wetmap_skip_dry, gg_dbg_wetmap_skip_deep;
 	extern std::atomic<uint64_t> gg_dbg_terrain_tris[wi::enums::RENDERPASS_COUNT][2]; // GGMAX 3.159: terrain triangles per pass [main cam, other]

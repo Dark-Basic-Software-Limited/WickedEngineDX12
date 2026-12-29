@@ -1691,9 +1691,10 @@ struct LensFlarePush
 struct WetmapPush
 {
 	int wetmap;
-	uint gg_force_dry;	// GGMAX 1.50 (was padding): nonzero = write wet=0 and exit (GG grass wetmap opt-out)
+	uint gg_force_dry;	// GGMAX 1.50 (was padding): 1 = write wet=0 and exit (GG grass wetmap opt-out); 3.175: 2 = the previous value counts as 0
 	uint instanceID;
 	float rain_amount;
+	float gg_delta_time;	// GGMAX 3.175: seconds since this wetmap's last update (not every one is updated every frame)
 };
 
 // MIP Generator params:

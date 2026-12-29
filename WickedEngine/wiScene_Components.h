@@ -1288,6 +1288,8 @@ namespace wi::scene
 		// spent while wholly deep under water (converges to a constant). Runtime only; reset when the buffer is created.
 		mutable bool gg_wetmap_latched = false;
 		mutable uint8_t gg_wetmap_deep_updates = 0;
+		mutable uint8_t gg_wetmap_updates = 0;   // GGMAX 3.175: updates since the buffer was created (stops at 255)
+		mutable float gg_wetmap_pending_dt = 0;  // GGMAX 3.175: seconds since its last update
 		bool mesh_blend_required = false;
 
 		// these will only be valid for a single frame:

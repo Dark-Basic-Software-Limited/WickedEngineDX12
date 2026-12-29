@@ -1418,6 +1418,20 @@ bool gg_wetmap_updates_enabled = true;
 // (by the shader's own shore term, 0.12 x radius) after 4 updates - underwater the shader only max()es toward a
 // depth-independent constant and never dries. Rain disables both. 0 = stock. Harness SET_TERRAINWETCULL.
 int gg_terrain_wetmap_cull = 0;
+// GGMAX 3.175 (Lee 2026-12-29): what is left after the cull above is terrain near or under the sea (only terrain chunks have
+// a wetmap in MAX): 4-8 million vertices a frame in the hub demos, 15.8 ms on Z Island (RX 6500 XT). Only a chunk the moving
+// water SURFACE can touch changes from frame to frame. So: a shoreline chunk in the main view is updated every frame; every
+// other one (always under water, only drying, or out of view) once in this many frames, spread evenly, with the time it
+// missed handed to the shader so it dries at the same speed. Rain, a changed water level and a new wetmap's first frames
+// update at once. 1 = every chunk every frame (before 3.175). Harness SET_WETMAPRATE.
+int gg_terrain_wetmap_interval = 1;
+std::atomic<uint64_t> gg_dbg_wetmap_waiting{ 0 };          // chunks not due this frame (running total)
+// GGMAX 3.175: GG grass is force-dried (gg_grass_wetmap false) - writing the same zeros over every visible grass system every
+// frame. 1 = only the first few frames of a fresh buffer. Harness SET_WETMAPRATE <interval> <grass once>.
+int gg_grass_wetmap_dry_once = 0;
+std::atomic<uint64_t> gg_dbg_wetmap_hair_dispatched{ 0 };  // grass / hair wetmap dispatches (running totals)
+std::atomic<uint64_t> gg_dbg_wetmap_hair_vertices{ 0 };    // ...their vertices
+std::atomic<uint64_t> gg_dbg_wetmap_hair_skipped{ 0 };     // grass systems skipped: already dried
 bool gg_wireframe_terrain_only = false; // GGMAX PROTOTYPE (BR-0009 round 7): the wireframe OVERLAY draws terrain chunks (FILTER_TERRAIN) only. Harness SET_TERRAINWIREFRAME / editor U.
 int gg_terrain_reflection_lod_offset = 0; // GGMAX 3.159 (BR-0009 FPS): planar reflections draw terrain this many LODs coarser (DrawScene). Harness SET_TERRAINREFLLOD.
 float gg_terrain_wetmap_wave_bound = 1000.0f; // world units the displaced ocean surface may sit above/below waterHeight
@@ -15305,6 +15319,14 @@ void RefreshWetmaps(const Visibility& vis, CommandList cmd)
 
 	WetmapPush push = {};
 	push.rain_amount = vis.scene->weather.rain_amount;
+	// GGMAX 3.175: the time this frame, the turn counter, and whether the water level moved since the last pass
+	const float gg_dt = vis.scene->dt * GetGameSpeed(); // = GetFrame().delta_time (UpdatePerFrameData)
+	static uint32_t gg_wet_frame = 0;
+	gg_wet_frame++;
+	static float gg_last_level = 0; static bool gg_last_ocean = false;
+	const bool gg_level_changed = gg_last_level != vis.scene->weather.oceanParameters.waterHeight || gg_last_ocean != vis.scene->weather.IsOceanEnabled();
+	gg_last_level = vis.scene->weather.oceanParameters.waterHeight;
+	gg_last_ocean = vis.scene->weather.IsOceanEnabled();
 
 	// Note: every object wetmap is updated, not just visible
 	for (uint32_t objectIndex = 0; objectIndex < vis.scene->objects.GetCount(); ++objectIndex)
@@ -15320,6 +15342,13 @@ void RefreshWetmaps(const Visibility& vis, CommandList cmd)
 		if (push.wetmap < 0)
 			continue;
 
+		push.gg_delta_time = gg_dt;
+		push.gg_force_dry = 0;
+		// GGMAX 3.175: a new wetmap's first updates start from ZERO in the shader. The ClearUAV above does not always reach the
+		// buffer (measured: 49 of 74 dry chunks on Z Island held left-over values up to 65535 = dark ground on dry hills).
+		if (object.gg_wetmap_updates < 4)
+			push.gg_force_dry = 2;
+
 		// GGMAX 3.159 (BR-0009 FPS): terrain chunks whose wetness cannot change (see gg_terrain_wetmap_cull)
 		if ((object.GetFilterMask() & FILTER_TERRAIN) && objectIndex < vis.scene->aabb_objects.size())
 		{
@@ -15331,7 +15360,8 @@ void RefreshWetmaps(const Visibility& vis, CommandList cmd)
 			const float gg_bound = std::max(gg_terrain_wetmap_wave_bound, vis.scene->ocean.gg_height_bound);
 			const bool gg_above = !gg_ocean || gg_box._min.y > gg_wh + gg_bound;
 			const bool gg_deep = gg_ocean && vis.scene->ocean.IsValid() && gg_box._max.y < gg_wh - gg_bound - 0.12f * object.radius;
-			if (gg_terrain_wetmap_cull != 0 && !(push.rain_amount > 0))
+			const bool gg_rain = push.rain_amount > 0;
+			if (gg_terrain_wetmap_cull != 0 && !gg_rain && object.gg_wetmap_updates >= 4)
 			{
 				if (gg_above && !object.gg_wetmap_latched)
 				{
@@ -15344,8 +15374,25 @@ void RefreshWetmaps(const Visibility& vis, CommandList cmd)
 					continue;
 				}
 			}
+
+			// GGMAX 3.175: does it have to be updated THIS frame? (see gg_terrain_wetmap_interval)
+			object.gg_wetmap_pending_dt = std::min(object.gg_wetmap_pending_dt + gg_dt, 1.0f);
+			if (gg_terrain_wetmap_interval > 1 && !gg_rain && !gg_level_changed && object.gg_wetmap_updates >= 8)
+			{
+				const float gg_touch = vis.scene->ocean.gg_height_bound + 5.0f;
+				const bool gg_shore = gg_ocean && gg_box._min.y < gg_wh + gg_touch && gg_box._max.y > gg_wh - gg_touch;
+				const bool gg_now = gg_shore && vis.camera != nullptr && vis.camera->frustum.CheckBoxFast(gg_box);
+				if (!gg_now && (gg_wet_frame + objectIndex) % (uint32_t)gg_terrain_wetmap_interval != 0)
+				{
+					gg_dbg_wetmap_waiting.fetch_add(1, std::memory_order_relaxed);
+					continue;
+				}
+			}
+			push.gg_delta_time = object.gg_wetmap_pending_dt;
+			object.gg_wetmap_pending_dt = 0;
+
 			// state is kept whether or not the cull is on, so switching it on mid-session is safe
-			if (!gg_above || push.rain_amount > 0)
+			if (!gg_above || gg_rain)
 				object.gg_wetmap_latched = true; // from here it may hold wetness, so it must keep updating to dry
 			if (gg_deep)
 			{
@@ -15357,6 +15404,8 @@ void RefreshWetmaps(const Visibility& vis, CommandList cmd)
 				object.gg_wetmap_deep_updates = 0;
 			}
 		}
+		if (object.gg_wetmap_updates < 255)
+			object.gg_wetmap_updates++;
 
 		push.instanceID = objectIndex;
 		device->PushConstants(&push, sizeof(push), cmd);
@@ -15383,6 +15432,24 @@ void RefreshWetmaps(const Visibility& vis, CommandList cmd)
 		// GGMAX 1.50: GG grass (grass_type != 0) is force-dried instead of wetted — culled strands'
 		// zero positions read as underwater and would ratchet to wet~0.8 (dark on reveal). See knob.
 		push.gg_force_dry = (!gg_grass_wetmap && hair.grass_type != 0) ? 1u : 0u;
+		push.gg_delta_time = gg_dt; // GGMAX 3.175
+		if (push.gg_force_dry != 0)
+		{
+			// GGMAX 3.175: once dry it stays dry - nothing else writes this buffer (reset in CreateRenderData)
+			if (gg_grass_wetmap_dry_once != 0 && hair.gg_wetmap_dry_updates >= 4)
+			{
+				gg_dbg_wetmap_hair_skipped.fetch_add(1, std::memory_order_relaxed);
+				continue;
+			}
+			if (hair.gg_wetmap_dry_updates < 255)
+				hair.gg_wetmap_dry_updates++;
+		}
+		else
+		{
+			hair.gg_wetmap_dry_updates = 0;
+		}
+		gg_dbg_wetmap_hair_dispatched.fetch_add(1, std::memory_order_relaxed);
+		gg_dbg_wetmap_hair_vertices.fetch_add(vertexCount, std::memory_order_relaxed);
 		push.instanceID = uint32_t(vis.scene->objects.GetCount() + hairIndex);
 		device->PushConstants(&push, sizeof(push), cmd);
 

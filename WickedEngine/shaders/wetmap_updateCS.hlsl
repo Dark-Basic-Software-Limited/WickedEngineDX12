@@ -10,7 +10,7 @@ void main(uint DTid : SV_DispatchThreadID)
 	// would ratchet them to wet~0.8 and they render near-black on reveal. GG grass opts out of
 	// wetness entirely (DX11 parity); character hair keeps the stock path.
 	[branch]
-	if (push.gg_force_dry != 0)
+	if (push.gg_force_dry == 1)
 	{
 		RWBuffer<float> wetmap_dry = bindless_rwbuffers_float[descriptor_index(push.wetmap)];
 		wetmap_dry[DTid] = 0;
@@ -39,7 +39,7 @@ void main(uint DTid : SV_DispatchThreadID)
 		
 	RWBuffer<float> wetmap = bindless_rwbuffers_float[descriptor_index(push.wetmap)];
 
-	float prev = wetmap[DTid];
+	float prev = push.gg_force_dry == 2 ? 0 : wetmap[DTid]; // GGMAX 3.175: a new wetmap starts from 0
 	float current = prev;
 
 	bool drying_enabled = true;
@@ -87,11 +87,11 @@ void main(uint DTid : SV_DispatchThreadID)
 		if(shadow == 0)
 			drying_enabled = false;
 		
-		current = lerp(current, smoothstep(0, 1.4, sqrt(shadow)), saturate(GetDeltaTime() * 0.5));
+		current = lerp(current, smoothstep(0, 1.4, sqrt(shadow)), saturate(push.gg_delta_time * 0.5));
 	}
 
 	if(drying_enabled)
-		current = lerp(current, 0, GetDeltaTime() * drying);
+		current = lerp(current, 0, saturate(push.gg_delta_time * drying));
 	
 	wetmap[DTid] = current;
 }

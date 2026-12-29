@@ -174,6 +174,7 @@ namespace wi
 		// engages when every visible system has simulated enough times to fill BOTH
 		// position ping-pong buffers with settled data.
 		mutable uint32_t gg_sim_runs = 0;
+		mutable uint8_t gg_wetmap_dry_updates = 0; // GGMAX 3.175: force-dry wetmap writes since the buffers were created
 		mutable XMFLOAT4X4 gg_prev_world = XMFLOAT4X4(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
 		// GGMAX 1.37d: this system's slot in the scene's per-frame ShaderGeometry array (written

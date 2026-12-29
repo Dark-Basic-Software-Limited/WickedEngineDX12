@@ -195,6 +195,7 @@ namespace wi
 		_flags &= ~REBUILD_BUFFERS;
 		regenerate_frame = true;
 		gg_sim_runs = 0; // GGMAX 1.37: fresh buffers must simulate before the static-skip may engage
+		gg_wetmap_dry_updates = 0; // GGMAX 3.175: a fresh wetmap must be force-dried again
 
 		const uint32_t particleCount = GetParticleCount();
 		const uint32_t gfx_vertexcount = GetVertexCount();

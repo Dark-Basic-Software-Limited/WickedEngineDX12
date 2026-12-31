@@ -8586,6 +8586,17 @@ std::mutex queue_locker;
 		commandlist.active_rootsig_graphics = nullptr;
 		commandlist.active_rootsig_compute = nullptr;
 		commandlist.dirty_pso = false;
+
+		// GGMAX BR-0071: code that records on the native list can also bind its own descriptor heaps (ImGui does).
+		// Only BeginCommandList sets the engine's, so put them back here or every later table points into the wrong heap.
+		if (commandlist.queue == QUEUE_GRAPHICS || commandlist.queue == QUEUE_COMPUTE)
+		{
+			ID3D12DescriptorHeap* heaps[] = {
+				descriptorheap_res.heap_GPU.Get(),
+				descriptorheap_sam.heap_GPU.Get()
+			};
+			commandlist.GetGraphicsCommandList()->SetDescriptorHeaps(arraysize(heaps), heaps);
+		}
 	}
 
 	// GGMAX 2026-08-08: descriptor-ring forensics (gpup white-out hunt); counters defined at

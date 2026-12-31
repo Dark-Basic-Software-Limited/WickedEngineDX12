@@ -117,6 +117,7 @@ namespace wi
 		wi::graphics::Texture displacementMap_readback[wi::graphics::GraphicsDevice::GetBufferCount()];		// (RGBA32F)
 		mutable bool displacement_readback_valid[arraysize(displacementMap_readback)] = {};
 		mutable uint32_t displacement_readback_index = 0;
+		mutable int gg_readback_wanted = 0; // GGMAX 3.184: frames the readback still runs, see GetDisplacedPosition
 
 		void initHeightMap(XMFLOAT2* out_h0, float* out_omega);
 

@@ -106,6 +106,21 @@ namespace wi::terrain
 	// (CPU page table -> GPU), it is already incremental via gg_vt_incremental (1.33), and it
 	// measures 0.02 ms.
 	int gg_vt_writeback_interval = 4;
+
+	// GGMAX 3.184: the round trip moves only what is used. Each near chunk (65536 virtual = 87,382 pages) read its WHOLE allocation
+	// buffer back over the bus and re-copied feedback, requests and allocations whole: ~1.4 MB a chunk for a few hundred requests,
+	// 4.8 ms every 4th frame on a RX 6500 XT (Trapped, an indoor level).
+	// 0x1: read back the counter + GG_VT_READBACK_REQUESTS entries. One chunk can not keep more pages alive than the atlas has tiles
+	//      (2852-3844); requests past it are made again on the next round.
+	// 0x2: clear only what the next round reads before writing it: the counter (entries past it are never read), and the requests of
+	//      LOD 2 and up (virtualTextureTileRequestsCS stores LOD 0 and 1 outright and mins the rest).
+	uint32_t gg_vt_small_roundtrip = 3;
+	static constexpr uint32_t GG_VT_READBACK_REQUESTS = 4096;
+	static uint32_t gg_vt_readback_requests(const GPUBuffer& allocationBuffer)
+	{
+		const uint32_t all = uint32_t(allocationBuffer.desc.size / sizeof(uint32_t)) - 1u;
+		return (gg_vt_small_roundtrip & 1) ? std::min(all, GG_VT_READBACK_REQUESTS) : all;
+	}
 	uint32_t gg_bake_resolution = 0;   // GGMAX 3.02: 0 = SVT_TILE_SIZE
 
 	// GGMAX 2.94f: the GG bridge's terrain idle gate applies to the BRIDGE's Generation_Update
@@ -4101,6 +4116,7 @@ namespace wi::terrain
 
 					uint32_t allocation_count = *(const uint32_t*)vt->residency->allocationBuffer_CPU_readback[vt->residency->cpu_resource_id].mapped_data;
 					allocation_count = std::min(uint32_t(vt->tiles.size() - 1), allocation_count);
+					allocation_count = std::min(gg_vt_readback_requests(vt->residency->allocationBuffer), allocation_count); // GGMAX 3.184: what the round trip copied
 					const uint32_t* allocation_requests = ((const uint32_t*)vt->residency->allocationBuffer_CPU_readback[vt->residency->cpu_resource_id].mapped_data) + 1; // +1 offset of the allocation counter
 					for (uint32_t i = 0; i < allocation_count; ++i)
 					{
@@ -4852,7 +4868,8 @@ namespace wi::terrain
 		{
 			if (vt->residency == nullptr)
 				continue;
-			device->CopyResource(&vt->residency->allocationBuffer_CPU_readback[vt->residency->cpu_resource_id], &vt->residency->allocationBuffer, cmd);
+			device->CopyBuffer(&vt->residency->allocationBuffer_CPU_readback[vt->residency->cpu_resource_id], 0, &vt->residency->allocationBuffer, 0,
+				sizeof(uint32_t) * (1ull + gg_vt_readback_requests(vt->residency->allocationBuffer)), cmd); // GGMAX 3.184
 			wi::renderer::PushBarrier(GPUBarrier::Buffer(&vt->residency->allocationBuffer, ResourceState::COPY_SRC, ResourceState::COPY_DST));
 		}
 
@@ -4876,8 +4893,19 @@ namespace wi::terrain
 				clear.init(vt->resolution);
 			}
 			device->CopyResource(&vt->residency->feedbackMap, &clear.feedbackMap, cmd);
-			device->CopyResource(&vt->residency->requestBuffer, &clear.requestBuffer, cmd);
-			device->CopyResource(&vt->residency->allocationBuffer, &clear.allocationBuffer, cmd);
+			if (gg_vt_small_roundtrip & 2) // GGMAX 3.184
+			{
+				const uint64_t w = vt->residency->feedbackMap.desc.width, h = vt->residency->feedbackMap.desc.height;
+				const uint64_t lod2 = sizeof(uint32_t) * (w * h + std::max(1ull, w / 2) * std::max(1ull, h / 2));
+				if (lod2 < clear.requestBuffer.desc.size)
+					device->CopyBuffer(&vt->residency->requestBuffer, lod2, &clear.requestBuffer, lod2, clear.requestBuffer.desc.size - lod2, cmd);
+				device->CopyBuffer(&vt->residency->allocationBuffer, 0, &clear.allocationBuffer, 0, sizeof(uint32_t), cmd);
+			}
+			else
+			{
+				device->CopyResource(&vt->residency->requestBuffer, &clear.requestBuffer, cmd);
+				device->CopyResource(&vt->residency->allocationBuffer, &clear.allocationBuffer, cmd);
+			}
 
 			wi::renderer::PushBarrier(GPUBarrier::Image(&vt->residency->residencyMap, ResourceState::COPY_DST, ResourceState::COPY_SRC));
 		}

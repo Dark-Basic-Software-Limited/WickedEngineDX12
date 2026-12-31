@@ -220,6 +220,7 @@ namespace wi
 	XMFLOAT3 Ocean::GetDisplacedPosition(const XMFLOAT3& worldPosition) const
 	{
 		XMFLOAT3 ocean_pos = XMFLOAT3(worldPosition.x, params.waterHeight, worldPosition.z);
+		gg_readback_wanted = 60; // GGMAX 3.184: asking starts the readback; the undisplaced height until it arrives
 		if (displacement_readback_valid[displacement_readback_index])
 		{
 			const Texture& tex = displacementMap_readback[displacement_readback_index];
@@ -423,6 +424,14 @@ namespace wi
 
 	void Ocean::CopyDisplacementMapReadback(wi::graphics::CommandList cmd) const
 	{
+		// GGMAX 3.184: only while something asks (engine physics, characters, scene scripts - GameGuru uses none of them). The whole
+		// RGBA32F map went over the bus every frame: 0.57 ms on a RX 6500 XT.
+		if (gg_readback_wanted <= 0)
+		{
+			for (bool& valid : displacement_readback_valid) valid = false; // never hand out old waves
+			return;
+		}
+		gg_readback_wanted--;
 		GraphicsDevice* device = wi::graphics::GetDevice();
 		device->EventBegin("Ocean Readback Copy", cmd);
 		device->CopyResource(&displacementMap_readback[displacement_readback_index], &displacementMap, cmd);

@@ -371,7 +371,7 @@ inline void TiledLighting(inout Surface surface, inout Lighting lighting, uint f
 #endif // TRANSPARENT
 #endif //DISABLE_VOXELGI
 
-#ifndef TRANSPARENT
+#if !defined(TRANSPARENT) && !defined(GG_LEAN_OBJECT) // GGMAX 3.184: see objectHF.hlsli
 	[branch]
 	if (!surface.IsGIApplied() && GetCamera().texture_rtdiffuse_index >= 0)
 	{
@@ -400,6 +400,7 @@ inline void TiledLighting(inout Surface surface, inout Lighting lighting, uint f
 	}
 #endif // TRANSPARENT
 
+#ifndef GG_LEAN_OBJECT // GGMAX 3.184
 	[branch]
 	if (GetScene().ddgi.probe_buffer >= 0)
 	{
@@ -416,6 +417,8 @@ inline void TiledLighting(inout Surface surface, inout Lighting lighting, uint f
 		lighting.indirect.specular += max(0, BRDF_GetSpecular(surface, surface_to_light) * (float3)surface.dominant_lightcolor); // casting dominant_lightcolor to float3 fixes DDGI color overblown in DX12 when sky is black, I don't know why!
 	}
 	
+#endif // GG_LEAN_OBJECT
+
 	[branch]
 	if (!directional_lights().empty())
 	{
@@ -535,6 +538,7 @@ inline void TiledLighting(inout Surface surface, inout Lighting lighting, uint f
 		}
 	}
 
+#ifndef GG_LEAN_OBJECT // GGMAX 3.184
 	[branch]
 	if (!rectlights().empty())
 	{
@@ -641,6 +645,7 @@ inline void TiledLighting(inout Surface surface, inout Lighting lighting, uint f
 		lighting.indirect.specular *= capsulereflection;
 #endif // PLANARREFLECTION
 	}
+#endif // GG_LEAN_OBJECT
 
 }
 

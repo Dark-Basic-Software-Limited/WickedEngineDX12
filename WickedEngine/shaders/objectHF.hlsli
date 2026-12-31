@@ -1,10 +1,25 @@
 #ifndef WI_OBJECTSHADER_HF
 #define WI_OBJECTSHADER_HF
 
+// GGMAX 3.184: LEAN OBJECT PIXEL SHADER (opaque and transparent). A GPU reserves registers for the worst path through a shader, also for paths no pixel takes, so
+// every feature compiled in slows every pixel. GameGuru MAX never turns these on: ray traced / screen space shadows and diffuse, surfel GI,
+// VXGI, DDGI, SSR, SSGI, capsule shadows, rectangle lights. The gg_debugvis views (SET_TANGENTVIS) cost the same way.
+// Comment GG_LEAN_OBJECT out before using any of those features, define GG_OBJECT_DEBUGVIS for the debug views, and rebuild the shaders.
+#define GG_LEAN_OBJECT
+//#define GG_OBJECT_DEBUGVIS
+
+#ifdef GG_OBJECT_DEBUGVIS
+#define GG_DEBUGVIS (GetFrame().gg_debugvis)
+#else
+#define GG_DEBUGVIS 0
+#endif // GG_OBJECT_DEBUGVIS
+
 #ifdef TRANSPARENT
 #define TRANSPARENT_SHADOWMAP_SECONDARY_DEPTH_CHECK
 #else
+#ifndef GG_LEAN_OBJECT
 #define SHADOW_MASK_ENABLED
+#endif // GG_LEAN_OBJECT
 #endif // TRANSPARENT
 
 #if !defined(TRANSPARENT) && !defined(PREPASS) && !defined(ENVMAPRENDERING)
@@ -749,7 +764,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	// GGMAX 1.62: tangent-frame visualization (harness SET_TANGENTVIS) — per-frame stability
 	// forensics for the skinned normal-map flicker. Early-out with raw data as color.
 	[branch]
-	switch (GetFrame().gg_debugvis)
+	switch (GG_DEBUGVIS)
 	{
 	case 1: return float4(surface.T.xyz * 0.5 + 0.5, 1);                       // world tangent
 	case 2: return float4(normalize(input.nor) * 0.5 + 0.5, 1);                // vertex normal
@@ -791,7 +806,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	// 6 = raw frac(uv) as RG. 7 = frac(uv*64) amplified grid — one 8-bit gray step = uv shift of
 	// ~6e-5 (~1/8 texel at 2048), so even sub-texel per-frame UV drift shows as pattern crawl.
 	[branch]
-	switch (GetFrame().gg_debugvis)
+	switch (GG_DEBUGVIS)
 	{
 	case 6:
 	{
@@ -875,7 +890,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #ifndef PREPASS
 	// GGMAX 1.62b tangent-vis: albedo-chain contributors
 	[branch]
-	switch (GetFrame().gg_debugvis)
+	switch (GG_DEBUGVIS)
 	{
 #ifdef OBJECTSHADER_USE_UVSETS
 	case 8:  // raw basecolor texture sample
@@ -962,7 +977,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #ifndef PREPASS
 	// GGMAX 1.62b tangent-vis: surface-map / emissive contributors
 	[branch]
-	switch (GetFrame().gg_debugvis)
+	switch (GG_DEBUGVIS)
 	{
 	case 10: return float4(surfaceMap.rgb, 1);                    // ORM texture sample (occ/rough/metal)
 	case 15: return float4(surface.emissiveColor, 1);             // emissive
@@ -1185,7 +1200,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	}
 #ifndef PREPASS
 	[branch]
-	if (GetFrame().gg_debugvis == 28)
+	if (GG_DEBUGVIS == 28)
 		return float4(gg_tp_s, gg_tp_s * gg_tp_pw.x, gg_tp_s * gg_tp_pw.y, 1);   // GGMAX 3.164: r = steep weight, g/b = X/Z plane
 #endif // PREPASS
 #endif // GG_TERRAIN_TRIPLANAR
@@ -1233,7 +1248,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #ifndef PREPASS
 	// GGMAX 1.62 tangent-vis (continued): post-bump modes
 	[branch]
-	switch (GetFrame().gg_debugvis)
+	switch (GG_DEBUGVIS)
 	{
 	case 3: return float4(surface.N * 0.5 + 0.5, 1);                                    // final bumped normal
 	case 5: return float4(surface.bumpColor.rg * 0.5 + 0.5, 0, 1);                      // strength-scaled map sample
@@ -1343,7 +1358,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #ifndef PREPASS
 	// GGMAX 1.62b tangent-vis: derived surface parameters (post surface.create)
 	[branch]
-	switch (GetFrame().gg_debugvis)
+	switch (GG_DEBUGVIS)
 	{
 	case 11: return float4(surface.roughness.xxx, 1);             // final roughness
 	case 12: return float4(surface.f0, 1);                        // specular F0
@@ -1441,7 +1456,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	// interior that went black on a Super Quick rung with an identical indirect-diffuse channel,
 	// which narrowed the cause to exactly these two and left no way to look at either.
 	[branch]
-	switch (GetFrame().gg_debugvis)
+	switch (GG_DEBUGVIS)
 	{
 	case 23: return float4(surface.albedo, 1);   // baseColor * (1 - max(reflectance, metalness))
 	case 24: return float4(surface.F, 1);        // EnvBRDFApprox - diffuse is scaled by (1 - F)
@@ -1563,7 +1578,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #endif // TILEDFORWARD
 
 
-#if !defined(WATER) && !defined(ENVMAPRENDERING) && !defined(TRANSPARENT) && !defined(CARTOON) && !defined(GG_SUPERQUICK)
+#if !defined(WATER) && !defined(ENVMAPRENDERING) && !defined(TRANSPARENT) && !defined(CARTOON) && !defined(GG_SUPERQUICK) && !defined(GG_LEAN_OBJECT)
 	// GGMAX 3.34: screen-space reflections and screen-space GI lookups.
 	[branch]
 	if (camera.texture_ssr_index >= 0)
@@ -1622,7 +1637,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #ifndef PREPASS
 	// GGMAX 1.62b tangent-vis: lighting channels (Reinhard x/(1+x) so HDR stays readable)
 	[branch]
-	switch (GetFrame().gg_debugvis)
+	switch (GG_DEBUGVIS)
 	{
 	case 17: { float3 c = lighting.direct.diffuse;    return float4(c / (1 + c), 1); }  // sun/local diffuse incl shadows
 	case 18: { float3 c = lighting.direct.specular;   return float4(c / (1 + c), 1); }  // direct specular

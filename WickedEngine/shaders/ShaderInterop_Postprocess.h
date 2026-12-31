@@ -37,6 +37,14 @@ struct Bloom
 	int buffer_input_luminance;
 };
 
+struct GGReflectionBounds // GGMAX 3.179 (gg_reflectionboundsCS)
+{
+	uint2 resolution;
+	float water_height;
+	float wave_height;
+	int output;
+};
+
 #define lineardepth_inputresolution postprocess.params0.xy
 #define lineardepth_inputresolution_rcp postprocess.params0.zw
 

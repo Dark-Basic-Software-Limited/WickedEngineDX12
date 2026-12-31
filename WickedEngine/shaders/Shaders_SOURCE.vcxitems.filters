@@ -203,6 +203,9 @@
     <FxCompile Include="$(MSBuildThisFileDirectory)bloomseparateCS.hlsl">
       <Filter>CS</Filter>
     </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)gg_reflectionboundsCS.hlsl">
+      <Filter>CS</Filter>
+    </FxCompile>
     <FxCompile Include="$(MSBuildThisFileDirectory)depthoffield_mainCS.hlsl">
       <Filter>CS</Filter>
     </FxCompile>

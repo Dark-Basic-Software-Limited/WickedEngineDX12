@@ -1433,6 +1433,25 @@ std::atomic<uint64_t> gg_dbg_wetmap_hair_dispatched{ 0 };  // grass / hair wetma
 std::atomic<uint64_t> gg_dbg_wetmap_hair_vertices{ 0 };    // ...their vertices
 std::atomic<uint64_t> gg_dbg_wetmap_hair_skipped{ 0 };     // grass systems skipped: already dried
 bool gg_wireframe_terrain_only = false; // GGMAX PROTOTYPE (BR-0009 round 7): the wireframe OVERLAY draws terrain chunks (FILTER_TERRAIN) only. Harness SET_TERRAINWIREFRAME / editor U.
+// GGMAX 3.179: the planar reflection drew every object in its frustum at the main view's detail, and its cost is geometry, not
+// pixels (1024 -> 256 wide saved 1 of 6.6 ms on Canyon Offensive).
+// - cull_below: an object wholly on the clipped side of the mirror plane has every pixel cut by the clip plane (SV_ClipDistance) - not drawn.
+// - min_pixels: an object smaller than this many pixels ACROSS IN THE REFLECTION TARGET is not drawn (DX11 cut at largest AABB side / distance^2
+//   < 0.002, about 21 pixels on the same target). 0 = off.
+// - object_lod_offset: non-terrain meshes this many LODs coarser (the target is about half the screen's resolution).
+bool gg_reflection_cull_below = true;
+float gg_reflection_min_pixels = 8;
+int gg_reflection_object_lod_offset = 0;
+// - plain_terrain: a chunk near the camera draws its plain grid (34k triangles at LOD 0), not its near detail mesh (up to 440k, one LOD only):
+//   value - 1 = the LOD of that grid. 0 = the detail mesh, as before.
+int gg_reflection_plain_terrain = 2;
+bool gg_reflection_crop = true;
+float gg_reflection_crop_margin = 0.12f; // oceanSurfacePS moves its reflection lookup by surface.N.xz * 0.1
+XMFLOAT4 gg_dbg_refl_crop = XMFLOAT4(-1, -1, 1, 1);
+int gg_dbg_refl_crop_why = -1;
+int gg_dbg_refl_capture = 0;
+wi::vector<uint32_t> gg_dbg_refl_list;
+std::atomic<uint32_t> gg_dbg_refl_below{ 0 }, gg_dbg_refl_small{ 0 }, gg_dbg_refl_kept{ 0 };
 int gg_terrain_reflection_lod_offset = 0; // GGMAX 3.159 (BR-0009 FPS): planar reflections draw terrain this many LODs coarser (DrawScene). Harness SET_TERRAINREFLLOD.
 float gg_terrain_wetmap_wave_bound = 1000.0f; // world units the displaced ocean surface may sit above/below waterHeight
 std::atomic<uint64_t> gg_dbg_wetmap_dispatched{ 0 };  // object wetmap dispatches (running totals)
@@ -1841,6 +1860,7 @@ void LoadShaders()
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_POSTPROCESS_MOTIONBLUR_EARLYEXIT], "motionblurCS_earlyexit.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_POSTPROCESS_MOTIONBLUR_CHEAP], "motionblurCS_cheap.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_POSTPROCESS_BLOOMSEPARATE], "bloomseparateCS.cso"); });
+	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_GG_REFLECTIONBOUNDS], "gg_reflectionboundsCS.cso"); }); // GGMAX 3.179
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_POSTPROCESS_AERIALPERSPECTIVE], "aerialPerspectiveCS.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_POSTPROCESS_AERIALPERSPECTIVE_CAPTURE], "aerialPerspectiveCS_capture.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_POSTPROCESS_AERIALPERSPECTIVE_CAPTURE_MSAA], "aerialPerspectiveCS_capture_MSAA.cso"); });
@@ -4804,6 +4824,16 @@ static uint32_t gg_PointShadowBiasLevel(int resolution)
 	return user > res_level ? user : res_level;
 }
 
+// GGMAX 3.179: the plain grid mesh of a terrain chunk that draws a near detail mesh (Scene swaps only mesh_index, meshID stays the chunk's).
+// false = the object draws its own mesh, or the plain one has no GPU data.
+static bool GG_PlainChunkMesh(const Scene& scene, const ObjectComponent& object, uint32_t& mesh_index)
+{
+	const size_t plain = scene.meshes.GetIndex(object.meshID);
+	if (plain >= scene.meshes.GetCount() || (uint32_t)plain == object.mesh_index || !scene.meshes[plain].generalBuffer.IsValid()) return false;
+	mesh_index = (uint32_t)plain;
+	return true;
+}
+
 void RenderMeshes(
 	const Visibility& vis,
 	const RenderQueue& renderQueue,
@@ -5567,6 +5597,7 @@ void RenderMeshes(
 
 			ShaderMeshInstancePointer poi;
 			poi.Create(instanceIndex, camera_index, dither);
+			if (dither == 0 && meshIndex != instance.mesh_index) poi.SetNoWetmap(); // GGMAX 3.179
 
 			// Write into actual GPU-buffer:
 			std::memcpy((ShaderMeshInstancePointer*)instances.data + instanceCount, &poi, sizeof(poi)); // memcpy whole structure into mapped pointer to avoid read from uncached memory
@@ -5836,6 +5867,17 @@ void UpdateVisibility(Visibility& vis)
 		const float apparentCullTangentSq = apparentCullTangent * apparentCullTangent;
 		const XMFLOAT3 apparentCullEye = vis.camera->Eye;
 
+		// GGMAX 3.179: planar reflection cull (see gg_reflection_cull_below)
+		const bool gg_refl = vis.gg_planar_reflection;
+		const XMFLOAT4 gg_refl_plane = vis.camera->clipPlane;
+		const bool gg_refl_below = gg_refl && gg_reflection_cull_below && (gg_refl_plane.x != 0 || gg_refl_plane.y != 0 || gg_refl_plane.z != 0);
+		const float gg_refl_tan = gg_refl && gg_reflection_min_pixels > 0 && vis.camera->height > 0
+			? gg_reflection_min_pixels * std::tan(vis.camera->fov * 0.5f) / vis.camera->height : 0.0f; // radius / distance of that many pixels across
+		if (gg_refl)
+		{
+			gg_dbg_refl_below.store(0); gg_dbg_refl_small.store(0); gg_dbg_refl_kept.store(0);
+		}
+
 		// GGMAX 1.35: frame stamp for the visibility-pause consumers (animation system).
 		const uint32_t gg_vis_frame_stamp = (uint32_t)GetDevice()->GetFrameCount();
 
@@ -5851,6 +5893,31 @@ void UpdateVisibility(Visibility& vis)
 			const AABB& aabb = vis.scene->aabb_objects[args.jobIndex];
 
 			bool visible = (aabb.layerMask & vis.layerMask) && vis.frustum.CheckBoxFast(aabb);
+
+			// GGMAX 3.179: planar reflection - wholly below the mirror plane, or too small in the reflection target
+			if (visible && gg_refl)
+			{
+				const XMFLOAT3 c = aabb.getCenter();
+				const XMFLOAT3 h = aabb.getHalfWidth();
+				// the box corner furthest to the kept side; 20 units of slack for vertices a shader moves (sway)
+				if (gg_refl_below && gg_refl_plane.x * c.x + gg_refl_plane.y * c.y + gg_refl_plane.z * c.z + gg_refl_plane.w
+					+ std::abs(gg_refl_plane.x) * h.x + std::abs(gg_refl_plane.y) * h.y + std::abs(gg_refl_plane.z) * h.z < -20.0f)
+				{
+					visible = false;
+					gg_dbg_refl_below.fetch_add(1, std::memory_order_relaxed);
+				}
+				else if (gg_refl_tan > 0)
+				{
+					const float distSq = wi::math::DistanceSquared(apparentCullEye, c);
+					const float radiusSq = h.x * h.x + h.y * h.y + h.z * h.z;
+					if (distSq > radiusSq && radiusSq < gg_refl_tan * gg_refl_tan * distSq)
+					{
+						visible = false;
+						gg_dbg_refl_small.fetch_add(1, std::memory_order_relaxed);
+					}
+				}
+				if (visible) gg_dbg_refl_kept.fetch_add(1, std::memory_order_relaxed);
+			}
 
 			// GGMAX delta 1.30: apparent-size cull — drop objects that would render as a distant speck.
 			// Cull when (radius/distance) < threshold, i.e. radius^2 < threshold^2 * distance^2. The
@@ -5914,7 +5981,31 @@ void UpdateVisibility(Visibility& vis)
 				{
 					// Planar reflection priority request:
 					float dist = wi::math::DistanceEstimated(vis.camera->Eye, object.center);
+					// GGMAX 3.179: this object's screen bounds, for the reflection crop
+					XMFLOAT4 gg_box = XMFLOAT4(1, 1, -1, -1);
+					bool gg_unbounded = false;
+					if (object.mesh_index < vis.scene->meshes.GetCount())
+					{
+						for (const auto& gg_subset : vis.scene->meshes[object.mesh_index].subsets)
+						{
+							const MaterialComponent* gg_mat = vis.scene->materials.GetComponent(gg_subset.materialID);
+							if (gg_mat != nullptr && gg_mat->shaderType == MaterialComponent::SHADERTYPE_WATER) gg_unbounded = true;
+						}
+					}
+					const XMMATRIX gg_vp = vis.camera->GetViewProjection();
+					for (int c = 0; c < 8 && !gg_unbounded; ++c)
+					{
+						const XMFLOAT3 gg_corner = aabb.corner(c);
+						XMFLOAT4 q;
+						XMStoreFloat4(&q, XMVector4Transform(XMVectorSet(gg_corner.x, gg_corner.y, gg_corner.z, 1), gg_vp));
+						if (q.w < 0.1f) { gg_unbounded = true; break; }
+						gg_box.x = std::min(gg_box.x, q.x / q.w); gg_box.y = std::min(gg_box.y, q.y / q.w);
+						gg_box.z = std::max(gg_box.z, q.x / q.w); gg_box.w = std::max(gg_box.w, q.y / q.w);
+					}
 					vis.locker.lock();
+					vis.gg_reflect_unbounded |= gg_unbounded;
+					vis.gg_reflect_objects.x = std::min(vis.gg_reflect_objects.x, gg_box.x); vis.gg_reflect_objects.y = std::min(vis.gg_reflect_objects.y, gg_box.y);
+					vis.gg_reflect_objects.z = std::max(vis.gg_reflect_objects.z, gg_box.z); vis.gg_reflect_objects.w = std::max(vis.gg_reflect_objects.w, gg_box.w);
 					if (dist < vis.closestRefPlane)
 					{
 						vis.closestRefPlane = dist;
@@ -6124,6 +6215,7 @@ void UpdateVisibility(Visibility& vis)
 
 	// finalize stream compaction:
 	vis.visibleObjects.resize((size_t)vis.object_counter.load());
+	if (vis.gg_planar_reflection && gg_dbg_refl_capture) { gg_dbg_refl_capture = 0; gg_dbg_refl_list = vis.visibleObjects; } // GGMAX 3.179 harness
 	vis.visibleLights.resize((size_t)vis.light_counter.load());
 
 	// GGMAX BR-0006: nearest lights first, as the DX11 fork sorted them. The list is filled by parallel jobs and appended in
@@ -6175,6 +6267,7 @@ void UpdateVisibility(Visibility& vis)
 		{
 			// Ocean will override any current reflectors
 			vis.planar_reflection_visible = true;
+			vis.gg_reflect_ocean = true; // GGMAX 3.179
 			XMVECTOR _refPlane = XMPlaneFromPointNormal(XMVectorSet(0, vis.scene->weather.oceanParameters.waterHeight, 0, 0), XMVectorSet(0, 1, 0, 0));
 			XMStoreFloat4(&vis.reflectionPlane, _refPlane);
 		}
@@ -11270,13 +11363,25 @@ void DrawScene(
 			// gg_terrain_reflection_lod_offset LODs coarser than the main view. The reflection is frustum-culled only
 			// and renders at a fraction of the screen, so the main-view LOD over-tessellates it. 0 = stock.
 			uint8_t gg_lod_override = 0xFF;
-			if (skip_planar_reflection_objects && gg_terrain_reflection_lod_offset > 0 && (object.GetFilterMask() & FILTER_TERRAIN))
+			uint32_t gg_draw_mesh = object.mesh_index;
+			if (skip_planar_reflection_objects && gg_reflection_plain_terrain > 0 && (object.GetFilterMask() & FILTER_TERRAIN)
+				&& GG_PlainChunkMesh(*vis.scene, object, gg_draw_mesh)) // GGMAX 3.179
+			{
+				gg_lod_override = (uint8_t)std::min<uint32_t>(vis.scene->meshes[gg_draw_mesh].GetLODCount() - 1, uint32_t(gg_reflection_plain_terrain - 1));
+			}
+			else if (skip_planar_reflection_objects && gg_terrain_reflection_lod_offset > 0 && (object.GetFilterMask() & FILTER_TERRAIN))
 			{
 				const uint32_t gg_lc = vis.scene->meshes[object.mesh_index].GetLODCount();
 				if (gg_lc > 1)
 					gg_lod_override = (uint8_t)std::min<uint32_t>(gg_lc - 1, uint32_t(object.lod) + uint32_t(gg_terrain_reflection_lod_offset));
 			}
-			renderQueue.add(object.mesh_index, instanceIndex, distance, object.sort_bits, 0xFF, gg_lod_override);
+			else if (skip_planar_reflection_objects && gg_reflection_object_lod_offset > 0) // GGMAX 3.179: the same for every other mesh
+			{
+				const uint32_t gg_lc = vis.scene->meshes[object.mesh_index].GetLODCount();
+				if (gg_lc > 1)
+					gg_lod_override = (uint8_t)std::min<uint32_t>(gg_lc - 1, uint32_t(object.lod) + uint32_t(gg_reflection_object_lod_offset));
+			}
+			renderQueue.add(gg_draw_mesh, instanceIndex, distance, object.sort_bits, 0xFF, gg_lod_override);
 		}
 		if (gg_second_chance && wi::scene::gg_occlusion_instrument)
 		{
@@ -15896,6 +16001,28 @@ void CreateVisibilityResources(VisibilityResources& res, XMUINT2 resolution, boo
 		}
 	}
 }
+// GGMAX 3.179: writes the screen bounds of the visible water to output (4 uints, see the shader). Needs the main camera CB bound.
+void GG_ReflectionBounds(const GPUBuffer& output, XMUINT2 resolution, float water_height, float wave_height, CommandList cmd)
+{
+	if (!shaders[CSTYPE_GG_REFLECTIONBOUNDS].IsValid()) return;
+	device->EventBegin("GG_ReflectionBounds", cmd);
+	auto range = wi::profiler::BeginRangeGPU("Reflection Bounds", cmd);
+	device->Barrier(GPUBarrier::Buffer(&output, ResourceState::COPY_SRC, ResourceState::UNORDERED_ACCESS), cmd);
+	device->ClearUAV(&output, 0, cmd);
+	device->Barrier(GPUBarrier::Memory(&output), cmd);
+	device->BindComputeShader(&shaders[CSTYPE_GG_REFLECTIONBOUNDS], cmd);
+	GGReflectionBounds push = {};
+	push.resolution = resolution;
+	push.water_height = water_height;
+	push.wave_height = wave_height;
+	push.output = device->GetDescriptorIndex(&output, SubresourceType::UAV);
+	device->PushConstants(&push, sizeof(push), cmd);
+	device->Dispatch((resolution.x / 2 + 8) / 8, (resolution.y / 2 + 8) / 8, 1, cmd);
+	device->Barrier(GPUBarrier::Buffer(&output, ResourceState::UNORDERED_ACCESS, ResourceState::COPY_SRC), cmd);
+	wi::profiler::EndRange(range);
+	device->EventEnd(cmd);
+}
+
 void Visibility_Prepare(
 	const VisibilityResources& res,
 	const Texture& input_primitiveID, // can be MSAA

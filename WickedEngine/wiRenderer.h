@@ -361,6 +361,7 @@ namespace wi::renderer
 			ALLOW_EVERYTHING = ~0u
 		};
 		uint32_t flags = EMPTY;
+		bool gg_planar_reflection = false; // GGMAX 3.179: this is the planar reflection's view (camera = the mirrored camera, clip plane set)
 
 		// wi::renderer::UpdateVisibility() fills these:
 		wi::primitive::Frustum frustum;
@@ -380,6 +381,10 @@ namespace wi::renderer
 
 		wi::SpinLock locker;
 		bool planar_reflection_visible = false;
+		// GGMAX 3.179: who asked for the planar reflection (main view)
+		bool gg_reflect_ocean = false;       // the ocean, not occluded
+		bool gg_reflect_unbounded = false;   // an object whose use of the reflection has no known screen bounds (water shader, box at the eye)
+		XMFLOAT4 gg_reflect_objects = XMFLOAT4(1, 1, -1, -1); // ndc x0 y0 x1 y1 around the asking objects; x0 > x1 = none
 		float closestRefPlane = std::numeric_limits<float>::max();
 		XMFLOAT4 reflectionPlane = XMFLOAT4(0, 1, 0, 0);
 		std::atomic_bool volumetriclight_request{ false };
@@ -401,6 +406,9 @@ namespace wi::renderer
 
 			closestRefPlane = std::numeric_limits<float>::max();
 			planar_reflection_visible = false;
+			gg_reflect_ocean = false;
+			gg_reflect_unbounded = false;
+			gg_reflect_objects = XMFLOAT4(1, 1, -1, -1);
 			volumetriclight_request.store(false);
 			transparents_visible.store(false);
 			mesh_blend_visible.store(false);
@@ -1722,6 +1730,18 @@ namespace wi::renderer
 	extern int gg_grass_wetmap_dry_once;             // GGMAX 3.175: force-dry a grass system once, not every frame
 	extern std::atomic<uint64_t> gg_dbg_wetmap_hair_dispatched, gg_dbg_wetmap_hair_vertices, gg_dbg_wetmap_hair_skipped;
 	extern int gg_terrain_reflection_lod_offset; // GGMAX 3.159 (BR-0009 FPS)
+	extern bool gg_reflection_cull_below;         // GGMAX 3.179
+	extern float gg_reflection_min_pixels;        // GGMAX 3.179
+	extern int gg_reflection_object_lod_offset;   // GGMAX 3.179
+	extern int gg_reflection_plain_terrain;      // GGMAX 3.179
+	extern bool gg_reflection_crop;              // GGMAX 3.179: draw only the part of the reflection the visible water uses
+	extern float gg_reflection_crop_margin;      // in screen uv
+	extern XMFLOAT4 gg_dbg_refl_crop;            // last crop, ndc x0 y0 x1 y1 of the main view; gg_dbg_refl_crop_why: 0 cropped, else why full
+	extern int gg_dbg_refl_crop_why;
+	void GG_ReflectionBounds(const wi::graphics::GPUBuffer& output, XMUINT2 resolution, float water_height, float wave_height, wi::graphics::CommandList cmd);
+	extern int gg_dbg_refl_capture;               // GGMAX 3.179: harness - 1 = copy the next planar reflection's object list to gg_dbg_refl_list
+	extern wi::vector<uint32_t> gg_dbg_refl_list;
+	extern std::atomic<uint32_t> gg_dbg_refl_below, gg_dbg_refl_small, gg_dbg_refl_kept; // GGMAX 3.179: last frame's planar reflection cull
 	extern std::atomic<uint64_t> gg_dbg_wetmap_dispatched, gg_dbg_wetmap_vertices, gg_dbg_wetmap_skip_dry, gg_dbg_wetmap_skip_deep;
 	extern std::atomic<uint64_t> gg_dbg_terrain_tris[wi::enums::RENDERPASS_COUNT][2]; // GGMAX 3.159: terrain triangles per pass [main cam, other]
 

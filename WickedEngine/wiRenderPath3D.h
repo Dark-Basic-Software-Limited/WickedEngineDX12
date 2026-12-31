@@ -201,6 +201,16 @@ namespace wi
 		wi::scene::CameraComponent camera_reflection;
 		wi::scene::CameraComponent camera_reflection_previous;
 
+		// GGMAX 3.179: the planar reflection is drawn only where the main view shows water (wi::renderer::gg_reflection_crop). The bounds are
+		// found by the GPU in the compute effects list and read back when that frame's buffer comes round again.
+		wi::graphics::GPUBuffer gg_refl_bounds;
+		wi::graphics::GPUBuffer gg_refl_bounds_readback[wi::graphics::GraphicsDevice::GetBufferCount()];
+		struct GGReflBoundsView { bool valid = false; XMFLOAT4X4 VP = {}; XMFLOAT4X4 InvVP = {}; XMFLOAT3 Eye = {}; float water = 0; float wave = 0; XMUINT2 resolution = {}; };
+		mutable GGReflBoundsView gg_refl_view[wi::graphics::GraphicsDevice::GetBufferCount()];
+		bool gg_refl_cropped = false;
+		wi::primitive::Frustum gg_refl_frustum;
+		void gg_UpdateReflectionCrop();
+
 		wi::scene::Scene* scene = &wi::scene::GetScene();
 		wi::renderer::Visibility visibility_main;
 		wi::renderer::Visibility visibility_reflection;

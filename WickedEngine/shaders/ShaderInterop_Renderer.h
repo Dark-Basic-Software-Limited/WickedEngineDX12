@@ -864,6 +864,13 @@ struct ShaderMeshInstancePointer
 		data |= (camera_index & 0xF) << 24u;
 		data |= (uint(dither * 15.0f) & 0xF) << 28u;
 	}
+	// GGMAX 3.179: the draw uses another mesh than the instance's own (planar reflection / shadow: a terrain chunk's plain grid instead of
+	// its near detail mesh), so the instance's per-vertex wetmap does not match the vertices. Coded as dither 15, which Create never
+	// makes for a drawn instance (dither > 0.99 is not drawn).
+	inline void SetNoWetmap()
+	{
+		data |= 0xFu << 28u;
+	}
 
 #ifndef __cplusplus
 	inline uint GetInstanceIndex()
@@ -876,7 +883,12 @@ struct ShaderMeshInstancePointer
 	}
 	inline half GetDither()
 	{
-		return half((data >> 28u) & 0xF) / 15.0;
+		const uint d = (data >> 28u) & 0xF;
+		return d == 0xF ? half(0) : half(d) / 15.0; // 15 = SetNoWetmap
+	}
+	inline bool IsNoWetmap()
+	{
+		return ((data >> 28u) & 0xF) == 0xF;
 	}
 #endif // __cplusplus
 };

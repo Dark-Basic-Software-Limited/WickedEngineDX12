@@ -497,6 +497,9 @@ namespace wi
 			visibility_reflection.layerMask = getLayerMask();
 			visibility_reflection.scene = scene;
 			visibility_reflection.camera = &camera_reflection;
+			visibility_reflection.gg_planar_reflection = true; // GGMAX 3.179
+			gg_UpdateReflectionCrop();
+			if (gg_refl_cropped) camera_reflection.frustum = gg_refl_frustum;
 			visibility_reflection.flags =
 				wi::renderer::Visibility::ALLOW_OBJECTS |
 				wi::renderer::Visibility::ALLOW_EMITTERS |
@@ -547,6 +550,7 @@ namespace wi
 		if (visibility_main.planar_reflection_visible)
 		{
 			camera_reflection.UpdateCamera();
+			if (gg_refl_cropped) camera_reflection.frustum = gg_refl_frustum; // GGMAX 3.179
 		}
 
 		if (getAO() != AO_RTAO)
@@ -992,6 +996,109 @@ namespace wi
 		RenderPath2D::PreRender();
 	}
 
+	// GGMAX 3.179: the part of the main view that shows a planar reflector, as a frustum for the mirrored camera. A point ON the mirror plane has
+	// the same ndc y and the opposite ndc x in the mirrored view, and every reader looks the reflection up at the plane point (+ gg_reflection_crop_margin).
+	void RenderPath3D::gg_UpdateReflectionCrop()
+	{
+		gg_refl_cropped = false;
+		GraphicsDevice* device = wi::graphics::GetDevice();
+		if (!gg_refl_bounds.IsValid())
+		{
+			GPUBufferDesc bd;
+			bd.size = 4 * sizeof(uint32_t);
+			bd.stride = sizeof(uint32_t);
+			bd.usage = Usage::DEFAULT;
+			bd.bind_flags = BindFlag::UNORDERED_ACCESS;
+			bd.misc_flags = ResourceMiscFlag::BUFFER_RAW;
+			device->CreateBuffer(&bd, nullptr, &gg_refl_bounds);
+			device->SetName(&gg_refl_bounds, "gg_refl_bounds");
+			bd.usage = Usage::READBACK;
+			bd.bind_flags = BindFlag::NONE;
+			bd.misc_flags = ResourceMiscFlag::NONE;
+			for (auto& b : gg_refl_bounds_readback)
+			{
+				device->CreateBuffer(&bd, nullptr, &b);
+				device->SetName(&b, "gg_refl_bounds_readback");
+			}
+		}
+		int& why = wi::renderer::gg_dbg_refl_crop_why;
+		wi::renderer::gg_dbg_refl_crop = XMFLOAT4(-1, -1, 1, 1);
+		why = 0;
+		if (!wi::renderer::gg_reflection_crop) { why = 1; return; }
+		if (visibility_main.gg_reflect_unbounded) { why = 2; return; }
+
+		const float margin = wi::renderer::gg_reflection_crop_margin * 2; // uv -> ndc
+		XMFLOAT4 r = visibility_main.gg_reflect_objects;
+		if (visibility_main.gg_reflect_ocean)
+		{
+			// this slot was written BufferCount frames ago; its GPU work is complete (the device waits for it at the frame start)
+			const GGReflBoundsView& v = gg_refl_view[device->GetBufferIndex()];
+			const uint32_t* p = (const uint32_t*)gg_refl_bounds_readback[device->GetBufferIndex()].mapped_data;
+			const float water = scene->weather.oceanParameters.waterHeight;
+			if (!v.valid || p == nullptr || v.water != water) { why = 3; return; }
+			if (camera->Eye.y < water + 1 || v.Eye.y < water + 1) { why = 4; return; } // under water
+			const XMFLOAT3 moved = XMFLOAT3(camera->Eye.x - v.Eye.x, camera->Eye.y - v.Eye.y, camera->Eye.z - v.Eye.z);
+			if (moved.x * moved.x + moved.y * moved.y + moved.z * moved.z > 200 * 200) { why = 5; return; } // a cut
+			if (p[2] == 0) { why = 6; return; } // the ocean's occlusion query says visible, this pass found none
+			const float w = (float)v.resolution.x, h = (float)v.resolution.y;
+			const float ox0 = (w - (float)p[0]) / w * 2 - 1, ox1 = std::min((float)p[2] / w, 1.0f) * 2 - 1;
+			const float oy1 = 1 - (h - (float)p[1]) / h * 2, oy0 = 1 - std::min((float)p[3] / h, 1.0f) * 2;
+
+			// old screen position -> the water point (or far direction) seen there -> this frame's screen
+			const XMMATRIX oldInv = XMLoadFloat4x4(&v.InvVP), oldVP = XMLoadFloat4x4(&v.VP), newVP = camera->GetViewProjection(), newInv = camera->GetInvViewProjection();
+			auto reproject = [&](float x, float y, const XMMATRIX& fromInv, const XMFLOAT3& fromEye, const XMMATRIX& toVP, XMFLOAT2& out) {
+				XMFLOAT3 q; XMStoreFloat3(&q, XMVector3TransformCoord(XMVectorSet(x, y, 0.00001f, 1), fromInv));
+				XMFLOAT3 d = XMFLOAT3(q.x - fromEye.x, q.y - fromEye.y, q.z - fromEye.z);
+				const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z); if (len <= 0) return false;
+				d.x /= len; d.y /= len; d.z /= len;
+				float t = 1000000;
+				if (d.y < -0.0001f) t = std::min(t, (water - fromEye.y) / d.y);
+				XMFLOAT4 c; XMStoreFloat4(&c, XMVector4Transform(XMVectorSet(fromEye.x + d.x * t, fromEye.y + d.y * t, fromEye.z + d.z * t, 1), toVP));
+				if (c.w <= 0.0001f) return false;
+				out = XMFLOAT2(c.x / c.w, c.y / c.w); return true;
+			};
+			XMFLOAT4 o = XMFLOAT4(ox0, oy0, ox1, oy1);
+			for (int i = 0; i < 9; ++i)
+			{
+				XMFLOAT2 q;
+				if (!reproject(wi::math::Lerp(ox0, ox1, (i % 3) * 0.5f), wi::math::Lerp(oy0, oy1, (i / 3) * 0.5f), oldInv, v.Eye, newVP, q)) { why = 7; return; }
+				o.x = std::min(o.x, q.x); o.y = std::min(o.y, q.y); o.z = std::max(o.z, q.x); o.w = std::max(o.w, q.y);
+			}
+			// a border strip of this frame's screen that the old frame did not show may hold water nobody has seen yet: include it whole
+			for (int side = 0; side < 4; ++side)
+			{
+				int unseen = 0;
+				for (int i = 0; i < 5; ++i)
+				{
+					const float a = -0.9f + i * 0.45f, e = 0.99f;
+					const float x = side == 0 ? -e : side == 1 ? e : a, y = side == 2 ? -e : side == 3 ? e : a;
+					XMFLOAT2 q;
+					if (!reproject(x, y, newInv, camera->Eye, oldVP, q)) { unseen++; continue; }
+					if (side < 2 ? std::abs(q.x) > 1.0f : std::abs(q.y) > 1.0f) unseen++;
+				}
+				if (unseen >= 2)
+				{
+					if (side == 0) o.x = -1;
+					if (side == 1) o.z = 1;
+					if (side == 2) o.y = -1;
+					if (side == 3) o.w = 1;
+				}
+			}
+			r.x = std::min(r.x, o.x); r.y = std::min(r.y, o.y); r.z = std::max(r.z, o.z); r.w = std::max(r.w, o.w);
+		}
+		if (r.x > r.z || r.y > r.w) { why = 8; return; }
+		r.x = std::max(-1.0f, r.x - margin); r.y = std::max(-1.0f, r.y - margin);
+		r.z = std::min(1.0f, r.z + margin); r.w = std::min(1.0f, r.w + margin);
+		if (r.z - r.x < 0.01f || r.w - r.y < 0.01f) { why = 9; return; }
+		wi::renderer::gg_dbg_refl_crop = r;
+		if (r.x <= -1 && r.y <= -1 && r.z >= 1 && r.w >= 1) { why = 10; return; } // water all over: nothing to leave out
+		const float x0 = -r.z, x1 = -r.x; // mirrored
+		const float sx = 2 / (x1 - x0), sy = 2 / (r.w - r.y);
+		const XMMATRIX crop = XMMatrixScaling(sx, sy, 1) * XMMatrixTranslation(-(x0 + x1) * 0.5f * sx, -(r.y + r.w) * 0.5f * sy, 0);
+		gg_refl_frustum.Create(camera_reflection.GetViewProjection() * crop);
+		gg_refl_cropped = true;
+	}
+
 	void RenderPath3D::Render() const
 	{
 		if (!prerender_happened)
@@ -1404,6 +1511,28 @@ namespace wi
 				rtCustomDepth,   // GGMAX 3.77
 				cmd
 			);
+
+			// GGMAX 3.179: where is the water visible - for the reflection crop of a coming frame
+			if (gg_refl_bounds.IsValid())
+			{
+				const uint32_t gg_slot = device->GetBufferIndex();
+				GGReflBoundsView& gg_v = gg_refl_view[gg_slot];
+				gg_v.valid = false;
+				if (wi::renderer::gg_reflection_crop && getReflectionsEnabled() && visibility_main.gg_reflect_ocean)
+				{
+					gg_v.water = scene->weather.oceanParameters.waterHeight;
+					gg_v.resolution = GetInternalResolution();
+					XMStoreFloat4x4(&gg_v.VP, camera->GetViewProjection());
+					XMStoreFloat4x4(&gg_v.InvVP, camera->GetInvViewProjection());
+					gg_v.Eye = camera->Eye;
+					// ground this little above the rest plane counts as water: a crest in front of it hides it. gg_height_bound is a far too high worst
+					// case (every wave at its top at once); higher crests stay inside the crop margin, a crest is always next to lower water.
+					gg_v.wave = std::min(std::max(scene->ocean.gg_height_bound, 1.0f), 10.0f);
+					wi::renderer::GG_ReflectionBounds(gg_refl_bounds, gg_v.resolution, gg_v.water, gg_v.wave, cmd);
+					device->CopyResource(&gg_refl_bounds_readback[gg_slot], &gg_refl_bounds, cmd);
+					gg_v.valid = true;
+				}
+			}
 
 			wi::renderer::ComputeTiledLightCulling(
 				tiledLightResources,

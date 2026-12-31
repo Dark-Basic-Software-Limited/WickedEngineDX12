@@ -325,7 +325,7 @@ struct VertexInput
 
 		// There is something seriously bad with AMD driver's shader compiler as the above commented version works incorrectly and this works correctly but only for wetmap
 		[branch]
-		if (GetInstance().vb_wetmap >= 0)
+		if (GetInstance().vb_wetmap >= 0 && !GetInstancePointer().IsNoWetmap()) // GGMAX 3.179
 			return bindless_buffers_half[NonUniformResourceIndex(descriptor_index(GetInstance().vb_wetmap))][GetVertexID()];
 		return 0;
 	}

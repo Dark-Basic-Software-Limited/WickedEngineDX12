@@ -926,6 +926,8 @@ float acosFastPositive(float x)
 }
 
 inline half3 GetSunColor() { return unpack_half3(GetWeather().sun_color); } // sun color with intensity applied
+// GGMAX 3.181: the light's own colour, no intensity (DX11's GetSunColor): its largest channel rides in the unused 4th half of sun_color
+inline float3 GG_GetSunColorRaw() { const half4 c = unpack_half4(GetWeather().sun_color); const float m = max(c.r, max(c.g, c.b)); return m > 0 ? float3(c.rgb) / m * c.a : float3(c.a, c.a, c.a); }
 inline half3 GetSunDirection() { return normalize(unpack_half3(GetWeather().sun_direction)); }
 inline half3 GetHorizonColor() { return unpack_half3(GetWeather().horizon); }
 inline half3 GetZenithColor() { return unpack_half3(GetWeather().zenith); }

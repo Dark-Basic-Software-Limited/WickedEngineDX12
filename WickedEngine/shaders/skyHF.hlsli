@@ -119,6 +119,46 @@ float3 AccurateAtmosphericScattering(float2 pixelPosition, float3 rayOrigin, flo
     return totalColor;
 }
 
+// GGMAX 3.181: DX11's plain sky (its engine fork's skyHF.hlsli, CustomAtmosphericScattering), which upstream dropped for a two-colour lerp. GG shows it
+// whenever a level has no simulated sky and no sky box: Sky = None, and every level stamped LOW. sunColor = the light's colour WITHOUT intensity.
+float3 GG_CustomAtmosphericScattering(float3 V, float3 sunDirection, float3 sunColor, bool sun_enabled, bool dark_enabled)
+{
+	const bool sunPresent = any(sunColor);
+	const bool sunDisc = sun_enabled && sunPresent;
+
+	const float zenith = V.y; // how much is above (0: horizon, 1: directly above)
+	const float sunScatter = saturate(sunDirection.y + 0.1f); // even with the sun at the horizon some light still scatters
+
+	const float atmosphereDensity = 0.5; // + DX11's fogHeightSky, which GG never set (0)
+	const float zenithDensity = atmosphereDensity / pow(max(0.000001f, zenith), 0.75f);
+	const float sunScatterDensity = atmosphereDensity / pow(max(0.000001f, sunScatter), 0.75f);
+
+	const float3 aberration = float3(0.39, 0.57, 1.0); // the chromatic aberration effect on the horizon-zenith fade line
+	const float3 skyAbsorption = saturate(exp2(aberration * -zenithDensity) * 2.0f); // gradient on horizon
+	const float3 sunAbsorption = sunPresent ? saturate(sunColor * exp2(aberration * -sunScatterDensity) * 2.0f) : 1; // gradient of sun when it's getting below horizon
+
+	const float sunAmount = distance(V, sunDirection); // sun falloff decreasing from mid point
+	const float rayleigh = sunPresent ? 1.0 + pow(1.0 - saturate(sunAmount), 2.0) * PI * 0.5 : 1;
+	const float mie_disk = saturate(1.0 - pow(max(sunAmount, 0.000001f), 0.1));
+	const float3 mie = mie_disk * mie_disk * (3.0 - 2.0 * mie_disk) * 2.0 * PI * sunAbsorption;
+
+	float3 totalColor = lerp(float3(GetHorizonColor()), float3(GetZenithColor()) * zenithDensity * rayleigh, skyAbsorption);
+	totalColor = lerp(totalColor * skyAbsorption, totalColor, sunScatter); // when sun goes below horizon, absorb sky color
+	if (sunDisc)
+	{
+		totalColor += smoothstep(0.03, 0.026, sunAmount) * sunColor * 50.0 * skyAbsorption; // sun disc
+		totalColor += mie;
+	}
+	totalColor *= (sunAbsorption + length(sunAbsorption)) * 0.5f; // when sun goes below horizon, fade out whole sky
+	totalColor *= 0.25; // exposure level
+
+	if (dark_enabled)
+	{
+		totalColor = max(pow(saturate(dot(sunDirection, V)), 64) * sunColor, 0) * skyAbsorption;
+	}
+	return totalColor;
+}
+
 // Returns sky color modulated by the sun and clouds
 //	pixel	: screen pixel position
 //	V		: view direction
@@ -145,19 +185,7 @@ float3 GetDynamicSkyColor(in float2 pixel, in float3 V, bool sun_enabled = true,
     }
     else
     {
-		sky = lerp(GetHorizonColor(), GetZenithColor(), saturate(V.y * 0.5f + 0.5f));
-
-		// GGREDUCED 1.56: honor dark_enabled in the simple-gradient sky path (DX11 parity).
-		// The light shaft sun mask (sunPS.hlsl) renders the sky with dark_enabled=true and
-		// expects a sun-disc-only image; without this the full sky gradient enters the mask
-		// and the radial blur washes the whole screen white. GetSunColor() has intensity
-		// pre-applied, so normalize to unit peak like the realistic-sky dark mode above.
-		if (dark_enabled)
-		{
-			float3 sunColor = GetSunColor();
-			sunColor /= max(max(sunColor.r, max(sunColor.g, sunColor.b)), 1.0);
-			sky = max(pow(saturate(dot(GetSunDirection(), V)), 64) * sunColor, 0);
-		}
+		sky = GG_CustomAtmosphericScattering(V, GetSunDirection(), GG_GetSunColorRaw(), sun_enabled, dark_enabled); // GGMAX 3.181 (dark_enabled: the light shafts sun mask, 1.56)
     }
 
 	sky *= GetWeather().sky_exposure;

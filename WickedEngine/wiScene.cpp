@@ -1122,7 +1122,8 @@ namespace wi::scene
 		shaderscene.aabb_extents_rcp.y = 1.0f / shaderscene.aabb_extents.y;
 		shaderscene.aabb_extents_rcp.z = 1.0f / shaderscene.aabb_extents.z;
 
-		shaderscene.weather.sun_color = wi::math::pack_half3(weather.sunColor);
+		// GGMAX 3.181: 4th half = the largest channel of the light's own colour, before the intensity (the plain sky needs it: GG_GetSunColorRaw)
+		shaderscene.weather.sun_color = wi::math::pack_half4(weather.sunColor.x, weather.sunColor.y, weather.sunColor.z, weather.gg_sun_colour_peak);
 		shaderscene.weather.sun_direction = wi::math::pack_half3(weather.sunDirection);
 		shaderscene.weather.most_important_light_index = weather.most_important_light_index;
 		shaderscene.weather.ambient = wi::math::pack_half3(weather.ambient);
@@ -6429,6 +6430,7 @@ namespace wi::scene
 				{
 					weather.most_important_light_index = args.jobIndex;
 					weather.sunColor = light.color;
+					weather.gg_sun_colour_peak = std::max(light.color.x, std::max(light.color.y, light.color.z)); // GGMAX 3.181
 					weather.sunColor.x *= light.intensity;
 					weather.sunColor.y *= light.intensity;
 					weather.sunColor.z *= light.intensity;

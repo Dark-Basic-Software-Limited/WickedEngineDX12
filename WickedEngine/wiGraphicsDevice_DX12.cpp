@@ -97,6 +97,15 @@ std::atomic<unsigned long long> gg_dbg_pso_driver_eager{ 0 };
 // and measured INERT (D3D12MA kept reporting 64 MB) — the fourth time this ordering trap has
 // bitten. So the engine reads the key itself, at the moment it needs it.
 int gg_ma_block_mb = 16;
+// GGMAX 3.178: a level that needs more video memory than Windows' budget keeps running by having some of it moved to system
+// memory - and with every allocation at the same priority that can be the shadow atlas or the terrain tiles, read every frame:
+// the same view ran at 50 or at 35 FPS, by chance, level load by level load. So the large allocations the GPU works in every
+// frame (render targets, depth, UAV textures, GPU buffers, the terrain tile pool) get HIGH and content textures stay NORMAL.
+// Only allocations with their own heap can carry a priority; D3D12MA gives one to everything over half a block (8 MB).
+// setup.ini `residencyprio=0` = off (before 3.178).
+int gg_residency_priority = 1;
+#include <atomic>
+std::atomic<unsigned long long> gg_residency_high_bytes{ 0 }; // total ever raised, not live
 static void gg_read_ma_block_mb(void)
 {
 	FILE* fp = nullptr;
@@ -106,6 +115,13 @@ static void gg_read_ma_block_mb(void)
 	{
 		const char* p = line;
 		while (*p == ' ' || *p == '\t') p++;
+		if (_strnicmp(p, "residencyprio", 13) == 0)
+		{
+			const char* r = p + 13;
+			while (*r == ' ' || *r == '\t') r++;
+			if (*r == '=') gg_residency_priority = atoi(r + 1) != 0 ? 1 : 0;
+			continue;
+		}
 		if (_strnicmp(p, "mablockmb", 9) != 0) continue;
 		const char* q = p + 9;
 		while (*q == ' ' || *q == '\t') q++;
@@ -114,6 +130,19 @@ static void gg_read_ma_block_mb(void)
 		if (v >= 0 && v <= 1024) gg_ma_block_mb = v;
 	}
 	fclose(fp);
+}
+
+// GGMAX 3.178: HIGH residency priority for an allocation that has a heap of its own (see gg_residency_priority)
+static void gg_raise_residency(ID3D12Device5* dev, D3D12MA::Allocation* alloc, ID3D12Resource* resource)
+{
+	if (gg_residency_priority == 0 || dev == nullptr || alloc == nullptr) return;
+	ID3D12Pageable* pageable = nullptr;
+	ID3D12Heap* heap = alloc->GetHeap();
+	if (heap == nullptr) pageable = resource; // committed: the resource is what is paged
+	else if (alloc->GetOffset() == 0 && heap->GetDesc().SizeInBytes == alloc->GetSize()) pageable = heap; // alone in its heap
+	if (pageable == nullptr || alloc->GetSize() < 1024ull * 1024ull) return;
+	const D3D12_RESIDENCY_PRIORITY prio = D3D12_RESIDENCY_PRIORITY_HIGH;
+	if (SUCCEEDED(dev->SetResidencyPriority(1, &pageable, &prio))) gg_residency_high_bytes += alloc->GetSize();
 }
 
 // ============================================================================
@@ -4288,6 +4317,11 @@ std::mutex queue_locker;
 		if (!SUCCEEDED(hr))
 			return false;
 
+		if (alias == nullptr && desc->usage == Usage::DEFAULT)
+		{
+			gg_raise_residency(device.Get(), internal_state->allocation.Get(), internal_state->resource.Get());
+		}
+
 		if (internal_state->resource != nullptr)
 		{
 			internal_state->gpu_address = internal_state->resource->GetGPUVirtualAddress();
@@ -4677,6 +4711,13 @@ std::mutex queue_locker;
 					PPV_ARGS(internal_state->resource)
 				));
 			}
+		}
+
+		if (alias == nullptr && SUCCEEDED(hr) && texture->desc.usage == Usage::DEFAULT &&
+			(has_flag(texture->desc.bind_flags, BindFlag::RENDER_TARGET) || has_flag(texture->desc.bind_flags, BindFlag::DEPTH_STENCIL) ||
+				(has_flag(texture->desc.bind_flags, BindFlag::UNORDERED_ACCESS) && texture->desc.mip_levels == 1))) // a PNG / JPG content texture is UAV too, with mips
+		{
+			gg_raise_residency(device.Get(), internal_state->allocation.Get(), internal_state->resource.Get());
 		}
 
 		if (texture->desc.usage == Usage::READBACK)

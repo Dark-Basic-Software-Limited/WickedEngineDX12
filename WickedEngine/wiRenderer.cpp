@@ -1449,6 +1449,10 @@ bool gg_reflection_crop = true;
 float gg_reflection_crop_margin = 0.12f; // oceanSurfacePS moves its reflection lookup by surface.N.xz * 0.1
 XMFLOAT4 gg_dbg_refl_crop = XMFLOAT4(-1, -1, 1, 1);
 int gg_dbg_refl_crop_why = -1;
+bool gg_terrain_tile_cull = true;
+std::atomic<uint64_t> gg_dbg_tile_tris[2] = {};
+int gg_dbg_sunshadow_capture = 0;
+wi::vector<std::pair<uint32_t, uint32_t>> gg_dbg_sunshadow_list;
 int gg_dbg_refl_capture = 0;
 wi::vector<uint32_t> gg_dbg_refl_list;
 std::atomic<uint32_t> gg_dbg_refl_below{ 0 }, gg_dbg_refl_small{ 0 }, gg_dbg_refl_kept{ 0 };
@@ -4841,7 +4845,8 @@ void RenderMeshes(
 	uint32_t filterMask,
 	CommandList cmd,
 	uint32_t flags = 0,
-	uint32_t camera_count = 1
+	uint32_t camera_count = 1,
+	const Frustum* gg_frusta = nullptr // GGMAX 3.180: one per camera, for the terrain tile cull (null = tiled meshes draw whole)
 )
 {
 	if (renderQueue.empty())
@@ -4902,6 +4907,9 @@ void RenderMeshes(
 		bool gg_terrain = false; // GGMAX 3.159 (BR-0009): a wiTerrain chunk batch (gg_dbg_terrain_tris)
 		bool gg_character = false; // GGMAX BR-0063: a GG character object in a spot / rect opaque shadow pass - DX11's slope bias
 		float gg_distance = 0; // GGMAX BR-0028: the batch's first (= farthest, transparent sort) instance distance, full float
+		uint32_t gg_object = ~0u; // GGMAX 3.180: the one object of a tiled mesh's batch, and the camera of each of its instances
+		uint32_t gg_cam_count = 0;
+		uint8_t gg_cams[16] = {};
 		AABB aabb;
 	} instancedBatch = {};
 
@@ -5487,6 +5495,36 @@ void RenderMeshes(
 				indexOffset = uint32_t(ibv.offset / ib_stride) + subset.indexOffset;
 			}
 
+			// GGMAX 3.180: a tiled terrain mesh - one instance per camera, each drawn as the index ranges of the tiles its frustum touches
+			static thread_local wi::vector<XMUINT3> gg_ranges; // instance, first index, index count
+			gg_ranges.clear();
+			uint32_t gg_drawn_indices = 0;
+			const bool gg_tiled = instancedBatch.gg_cam_count > 0 && instancedBatch.gg_cam_count == instancedBatch.instanceCount
+				&& !meshShaderPSO && !(pso_backside != nullptr && pso_backside->IsValid());
+			if (gg_tiled)
+			{
+				const XMMATRIX gg_world = XMLoadFloat4x4(&vis.scene->matrix_objects[instancedBatch.gg_object]);
+				static thread_local wi::vector<AABB> gg_boxes;
+				gg_boxes.clear();
+				for (const auto& tile : mesh.gg_tiles) gg_boxes.push_back(tile.box.transform(gg_world));
+				for (uint32_t k = 0; k < instancedBatch.gg_cam_count; ++k)
+				{
+					const Frustum& f = gg_frusta[instancedBatch.gg_cams[k]];
+					for (size_t t = 0; t < gg_boxes.size(); ++t)
+					{
+						const auto& tile = mesh.gg_tiles[t];
+						if (tile.indexCount == 0 || !f.CheckBoxFast(gg_boxes[t])) continue;
+						gg_drawn_indices += tile.indexCount;
+						if (!gg_ranges.empty() && gg_ranges.back().x == k && gg_ranges.back().y + gg_ranges.back().z == tile.indexOffset)
+							gg_ranges.back().z += tile.indexCount;
+						else
+							gg_ranges.push_back(XMUINT3(k, tile.indexOffset, tile.indexCount));
+					}
+				}
+				gg_dbg_tile_tris[0].fetch_add(uint64_t(subset.indexCount / 3u) * instancedBatch.instanceCount, std::memory_order_relaxed);
+				gg_dbg_tile_tris[1].fetch_add(gg_drawn_indices / 3u, std::memory_order_relaxed);
+			}
+
 			// GGMAX 1.67: HUD poly counter — main camera color pass only, counted once per
 			// subset (a doublesided-transparent backside re-draw is not counted twice).
 			// GGMAX BR-0056: not the second-chance draws - the CPU cannot know which ones the GPU skips (most of them), and
@@ -5494,13 +5532,13 @@ void RenderMeshes(
 			// frame its late result marks it visible.
 			if (renderPass == RENDERPASS_MAIN && (flags & DRAWSCENE_MAINCAMERA) && !(flags & DRAWSCENE_GG_SECOND_CHANCE))
 			{
-				gg_polycount_accum.fetch_add(uint64_t(subset.indexCount / 3u) * instancedBatch.instanceCount, std::memory_order_relaxed);
+				gg_polycount_accum.fetch_add(gg_tiled ? uint64_t(gg_drawn_indices / 3u) : uint64_t(subset.indexCount / 3u) * instancedBatch.instanceCount, std::memory_order_relaxed);
 			}
 			// GGMAX 3.159 (BR-0009 FPS hunt): terrain chunk triangles per render pass (main camera / other) - POLYS sees
 			// only the main colour pass, but the prepass, reflections and shadows draw chunks too. Running totals.
 			if (instancedBatch.gg_terrain && renderPass < RENDERPASS_COUNT && !(flags & DRAWSCENE_GG_SECOND_CHANCE)) // BR-0056: as POLYS
 			{
-				gg_dbg_terrain_tris[renderPass][(flags & DRAWSCENE_MAINCAMERA) ? 0 : 1].fetch_add(uint64_t(subset.indexCount / 3u) * instancedBatch.instanceCount * ((pso_backside != nullptr && pso_backside->IsValid()) ? 2u : 1u), std::memory_order_relaxed);
+				gg_dbg_terrain_tris[renderPass][(flags & DRAWSCENE_MAINCAMERA) ? 0 : 1].fetch_add(gg_tiled ? uint64_t(gg_drawn_indices / 3u) : uint64_t(subset.indexCount / 3u) * instancedBatch.instanceCount * ((pso_backside != nullptr && pso_backside->IsValid()) ? 2u : 1u), std::memory_order_relaxed);
 			}
 
 			if (pso_backside != nullptr &&pso_backside->IsValid())
@@ -5522,6 +5560,20 @@ void RenderMeshes(
 			if (meshShaderPSO)
 			{
 				device->DispatchMesh((mesh.cluster_ranges[subsetIndex].clusterCount + 31) / 32, instancedBatch.instanceCount, 1, cmd);
+			}
+			else if (gg_tiled) // GGMAX 3.180
+			{
+				uint32_t gg_bound = 0; // push already points at instance 0
+				for (const XMUINT3& r : gg_ranges)
+				{
+					if (r.x != gg_bound)
+					{
+						gg_bound = r.x;
+						push.instance_offset = (uint)(instancedBatch.dataOffset + r.x * sizeof(ShaderMeshInstancePointer));
+						device->PushConstants(&push, sizeof(push), cmd);
+					}
+					device->DrawIndexedInstanced(r.z, 1, indexOffset + r.y, 0, 0, cmd); // the tile offsets start at the (only) subset's first index
+				}
 			}
 			else
 			{
@@ -5566,6 +5618,11 @@ void RenderMeshes(
 			instancedBatch.aabb = AABB();
 			instancedBatch.lod = lod;
 			instancedBatch.gg_terrain = (instance.GetFilterMask() & FILTER_TERRAIN) != 0; // GGMAX 3.159
+			if (instancedBatch.gg_terrain && gg_frusta != nullptr && gg_terrain_tile_cull && !vis.scene->meshes[meshIndex].gg_tiles.empty()
+				&& vis.scene->meshes[meshIndex].subsets.size() == 1 && instanceIndex < vis.scene->matrix_objects.size())
+			{
+				instancedBatch.gg_object = instanceIndex; // GGMAX 3.180
+			}
 			instancedBatch.gg_character = gg_character_here; // GGMAX BR-0063
 			instancedBatch.gg_distance = gg_wpe_interleave_here ? wi::math::Distance(vis.camera->Eye, instance.center) : 0.0f; // GGMAX BR-0028 (DrawScene's key, unrounded)
 		}
@@ -5602,6 +5659,8 @@ void RenderMeshes(
 			// Write into actual GPU-buffer:
 			std::memcpy((ShaderMeshInstancePointer*)instances.data + instanceCount, &poi, sizeof(poi)); // memcpy whole structure into mapped pointer to avoid read from uncached memory
 
+			if (instancedBatch.gg_object == instanceIndex && instancedBatch.gg_cam_count < arraysize(instancedBatch.gg_cams)) // GGMAX 3.180
+				instancedBatch.gg_cams[instancedBatch.gg_cam_count++] = (uint8_t)camera_index;
 			instancedBatch.instanceCount++; // next instance in current InstancedBatch
 			instanceCount++;
 		}
@@ -10417,6 +10476,8 @@ void DrawShadowmaps(
 
 			// GGMAX 2.28: per-frame caster count — the executed-check for gg_shadow_caster_extrude.
 			gg_dbg_shadow_casters.store(0, std::memory_order_relaxed);
+			const bool gg_capture = gg_dbg_sunshadow_capture == 1; // GGMAX 3.180 harness
+			if (gg_capture) gg_dbg_sunshadow_list.clear();
 			gg_dbg_shadow_fading.store(0, std::memory_order_relaxed);   // GGMAX 3.108
 			gg_dbg_sun_lowres_bias_draws.store(0, std::memory_order_relaxed);   // GGMAX BR-0040
 
@@ -10494,6 +10555,7 @@ void DrawShadowmaps(
 						// caster. Counted HERE (not at the loop top) so the number responds to
 						// gg_shadow_caster_extrude — that is the whole point of the counter.
 						gg_dbg_shadow_casters.fetch_add(1, std::memory_order_relaxed);
+						if (gg_capture) gg_dbg_sunshadow_list.push_back({ (uint32_t)i, (uint32_t)camera_mask });
 
 						RenderBatch batch;
 						batch.Create(object.mesh_index, uint32_t(i), gg_shadowBatchDist, object.sort_bits, camera_mask, shadow_lod);
@@ -10548,10 +10610,13 @@ void DrawShadowmaps(
 				// GGMAX BR-0040: the sun's own resolution setting (not the packer-scaled rect, so a crowded atlas never
 				// moves the 1024/2048 numbers) picks the slope bias - see SetUpStates
 				gg_sun_shadow_bias_level = gg_SunShadowBiasLevel(light.forced_shadow_resolution >= 0 ? light.forced_shadow_resolution : max_shadow_resolution_2D);
-				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, cascade_count);
+				Frustum gg_frusta[16]; // GGMAX 3.180
+				for (uint32_t c = 0; c < cascade_count && c < arraysize(gg_frusta); ++c) gg_frusta[c] = shcams[c].frustum;
+				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, cascade_count, cascade_count <= arraysize(gg_frusta) ? gg_frusta : nullptr);
 				RenderMeshes(vis, renderQueue_transparent, RENDERPASS_SHADOW, FILTER_TRANSPARENT | FILTER_WATER, cmd, 0, cascade_count);
 				gg_sun_shadow_bias_level = 0;
 			}
+			if (gg_capture) gg_dbg_sunshadow_capture = 2;
 
 			if (!vis.visibleHairs.empty())
 			{
@@ -10756,7 +10821,7 @@ void DrawShadowmaps(
 					// the SPOT slope level (see the single-map draw below): the light's own Spotlight Bias, else the legacy rule
 					gg_sun_shadow_bias_level = gg_LocalOpaqueShadowBiasLevel(light, gg_shadow_force_doublesided);
 					gg_local_opaque_shadow_pass = true; // BR-0063: GG character casters keep DX11's -4
-					RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, camera_count);
+					RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, camera_count, frusta); // GGMAX 3.180: + frusta
 					gg_local_opaque_shadow_pass = false;
 					gg_shadow_force_doublesided = false;
 					gg_sun_shadow_bias_level = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
@@ -10912,7 +10977,7 @@ void DrawShadowmaps(
 				// gg_ds_shadow_bias_level (3 = -0.5). Transparent casters keep the A/B level (0 = stock -4, DX11).
 				gg_sun_shadow_bias_level = gg_LocalOpaqueShadowBiasLevel(light, gg_shadow_force_doublesided);
 				gg_local_opaque_shadow_pass = true; // BR-0063: GG character casters keep DX11's -4
-				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd);
+				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, 1, &shcam.frustum); // GGMAX 3.180: + frustum
 				gg_local_opaque_shadow_pass = false;
 				gg_shadow_force_doublesided = false;
 				gg_sun_shadow_bias_level = gg_spot_shadow_bias_level > 3 ? 3u : gg_spot_shadow_bias_level;
@@ -11092,7 +11157,7 @@ void DrawShadowmaps(
 				gg_shadow_force_doublesided = gg_light_doublesided_shadows && light.IsDoubleSidedShadow(); // GGMAX 2026-12-08: per-light, opaque only
 				if (gg_shadow_force_doublesided && !renderQueue.empty())
 					gg_dbg_ds_shadow_passes.fetch_add(1, std::memory_order_relaxed);
-				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, camera_count);
+				RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, camera_count, frusta); // GGMAX 3.180: + frusta
 				gg_shadow_force_doublesided = false;
 				RenderMeshes(vis, renderQueue_transparent, RENDERPASS_SHADOW, FILTER_TRANSPARENT | FILTER_WATER, cmd, 0, camera_count);
 				gg_sun_shadow_bias_level = 0;
@@ -11397,7 +11462,7 @@ void DrawScene(
 			{
 				renderQueue.sort_opaque();
 			}
-			RenderMeshes(vis, renderQueue, renderPass, filterMask, cmd, flags);
+			RenderMeshes(vis, renderQueue, renderPass, filterMask, cmd, flags, 1, &vis.frustum); // GGMAX 3.180: + the frustum
 		}
 	}
 

@@ -944,6 +944,7 @@ namespace wi::terrain
 				const int s = TSt(tx, tz);
 				const int n = TS / s;               // cells a side at this tile's spacing (>= 10)
 				const int bx = tx * TS, bz = tz * TS; // tile origin (lattice)
+				mesh.gg_tiles.emplace_back().indexOffset = (uint32_t)idx.size(); // GGMAX 3.180
 				// interior quads (the chunk's quad shape and diagonal)
 				for (int b = 1; b < n - 1; ++b)
 				{
@@ -1178,6 +1179,21 @@ namespace wi::terrain
 			mesh.vertex_uvset_0[v] = XMFLOAT2(x * scale_rcp * chunk_width_rcp + 0.5f, z * scale_rcp * chunk_width_rcp + 0.5f);
 		}
 		mesh.indices = std::move(idx);
+		// GGMAX 3.180: each tile's index range and local box (drawn positions)
+		for (size_t t = 0; t < mesh.gg_tiles.size(); ++t)
+		{
+			MeshComponent::GGTile& tile = mesh.gg_tiles[t];
+			const uint32_t end = t + 1 < mesh.gg_tiles.size() ? mesh.gg_tiles[t + 1].indexOffset : (uint32_t)mesh.indices.size();
+			tile.indexCount = end - tile.indexOffset;
+			XMFLOAT3 lo = XMFLOAT3(FLT_MAX, FLT_MAX, FLT_MAX), hi = XMFLOAT3(-FLT_MAX, -FLT_MAX, -FLT_MAX);
+			for (uint32_t k = tile.indexOffset; k < end; ++k)
+			{
+				const XMFLOAT3& p = mesh.vertex_positions[mesh.indices[k]];
+				lo = wi::math::Min(lo, p);
+				hi = wi::math::Max(hi, p);
+			}
+			tile.box = wi::primitive::AABB(lo, hi);
+		}
 		mesh.subsets.emplace_back();
 		mesh.subsets.back().materialID = in.material; // the chunk's material (its virtual texture, sampled by chunk UV)
 		mesh.subsets.back().indexOffset = 0;

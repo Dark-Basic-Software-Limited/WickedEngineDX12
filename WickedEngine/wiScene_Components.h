@@ -752,6 +752,9 @@ namespace wi::scene
 		wi::vector<MorphTarget> morph_targets;
 
 		// Non-serialized attributes:
+		// GGMAX 3.180: a near terrain detail mesh is made of 13 x 13 tiles, each one contiguous index range - a view draws only the tiles it sees
+		struct GGTile { wi::primitive::AABB box; uint32_t indexOffset = 0; uint32_t indexCount = 0; };
+		wi::vector<GGTile> gg_tiles;
 		wi::primitive::AABB aabb;
 		wi::graphics::GPUBuffer generalBuffer; // index buffer + all static vertex buffers
 		wi::graphics::GPUBuffer streamoutBuffer; // all dynamic vertex buffers

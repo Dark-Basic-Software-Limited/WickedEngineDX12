@@ -1739,6 +1739,10 @@ namespace wi::renderer
 	extern XMFLOAT4 gg_dbg_refl_crop;            // last crop, ndc x0 y0 x1 y1 of the main view; gg_dbg_refl_crop_why: 0 cropped, else why full
 	extern int gg_dbg_refl_crop_why;
 	void GG_ReflectionBounds(const wi::graphics::GPUBuffer& output, XMUINT2 resolution, float water_height, float wave_height, wi::graphics::CommandList cmd);
+	extern bool gg_terrain_tile_cull;             // GGMAX 3.180: draw only the tiles of a near terrain detail mesh that the view / shadow map sees
+	extern std::atomic<uint64_t> gg_dbg_tile_tris[2]; // running totals: [0] triangles of the tiled meshes' draws, [1] of them drawn
+	extern int gg_dbg_sunshadow_capture;          // GGMAX 3.180: harness - 1 = copy the next sun shadow's casters (object index, cascade mask)
+	extern wi::vector<std::pair<uint32_t, uint32_t>> gg_dbg_sunshadow_list;
 	extern int gg_dbg_refl_capture;               // GGMAX 3.179: harness - 1 = copy the next planar reflection's object list to gg_dbg_refl_list
 	extern wi::vector<uint32_t> gg_dbg_refl_list;
 	extern std::atomic<uint32_t> gg_dbg_refl_below, gg_dbg_refl_small, gg_dbg_refl_kept; // GGMAX 3.179: last frame's planar reflection cull

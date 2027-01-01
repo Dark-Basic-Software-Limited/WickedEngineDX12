@@ -250,6 +250,7 @@ namespace wi::gui
 
 		void SetVisible(bool value) { visible = value; }
 		bool IsVisible() const { return visible; }
+		bool GG_IsEmpty() const { return widgets.empty(); } // GGMAX 3.185
 
 		void SetColor(wi::Color color, int id = -1);
 		void SetImage(wi::Resource resource, int id = -1);

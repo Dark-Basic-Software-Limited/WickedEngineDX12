@@ -53,6 +53,10 @@ namespace wi
 		constexpr uint32_t getMSAASampleCount2D() const { return msaaSampleCount2D; }
 
 		const wi::graphics::Texture& GetRenderResult() const { return rtFinal; }
+		// GGMAX 3.185: no sprite, font or widget in the 2D layer. GameGuru draws its HUD and editor elsewhere, so the full screen layer was
+		// cleared and blended over the picture empty, every frame
+		bool GG_LayerEmpty() const;
+		mutable bool gg_layer_drawn = true;		// Render drew the layer this frame, Compose may use it
 		virtual const wi::graphics::Texture* GetDepthStencil() const { return nullptr; }
 		virtual const wi::graphics::Texture* GetGUIBlurredBackground() const { return nullptr; }
 

@@ -202,6 +202,14 @@ namespace wi
 			wi::image::SetBackground(*GetGUIBlurredBackground());
 		}
 
+		gg_layer_drawn = !GG_LayerEmpty(); // GGMAX 3.185
+		if (!gg_layer_drawn)
+		{
+			device->EventEnd(cmd);
+			RenderPath::Render();
+			return;
+		}
+
 		const Texture* dsv = GetDepthStencil();
 
 		if (rtStencilExtracted.IsValid())
@@ -289,8 +297,24 @@ namespace wi
 
 		RenderPath::Render();
 	}
+	bool RenderPath2D::GG_LayerEmpty() const
+	{
+		if (!wi::renderer::gg_skip_output_clears || !GetGUI().GG_IsEmpty())
+			return false;
+		for (auto& x : layers)
+		{
+			if (!x.items.empty())
+				return false;
+		}
+		return true;
+	}
 	void RenderPath2D::Compose(CommandList cmd) const
 	{
+		if (!gg_layer_drawn) // GGMAX 3.185: an empty layer, see GG_LayerEmpty
+		{
+			RenderPath::Compose(cmd);
+			return;
+		}
 		GraphicsDevice* device = wi::graphics::GetDevice();
 		device->EventBegin("RenderPath2D::Compose", cmd);
 		// GGMAX 2.92: the final full-screen premultiplied blit of rtFinal, previously unranged.

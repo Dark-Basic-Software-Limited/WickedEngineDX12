@@ -51,6 +51,7 @@ namespace wi
 	//	    before it — their output is consumed next frame either way)
 	// false = stock list structure.
 	bool gg_render_merge_lists = true;
+	namespace renderer { bool gg_depth_prepass = true; } // GGMAX 3.185
 
 	// GGMAX 3.97: per-camera frame constants for render_to_texture cameras.
 	//
@@ -359,7 +360,7 @@ namespace wi
 			desc.sample_count = getMSAASampleCount();
 			desc.layout = ResourceState::DEPTHSTENCIL;
 			desc.format = wi::renderer::format_depthbuffer_main;
-			desc.bind_flags = BindFlag::DEPTH_STENCIL;
+			desc.bind_flags = BindFlag::DEPTH_STENCIL | BindFlag::SHADER_RESOURCE; // GGMAX 3.185: read by gg_depthresolveCS
 			device->CreateTexture(&desc, nullptr, &depthBuffer_Main);
 			device->SetName(&depthBuffer_Main, "depthBuffer_Main");
 
@@ -1223,7 +1224,20 @@ namespace wi
 		// GGMAX 1.40: occlusion-culling recording body, shared between the stock own-list path
 		// and the merged prepass-tail path. Safe on the prepass list: it renders against
 		// depthBuffer_Main which the prepass just finished writing (same-list sequencing).
-		auto gg_record_occlusion = [this](CommandList cmd, bool gg_second_chance_prepass) {
+		// GGMAX 3.185: DEPTH-ONLY PREPASS, as DX11. The primitive ID and carrier images are left off the prepass and texture_depth comes
+		// straight from the depth buffer (gg_depthresolveCS). Not while something reads the IDs (visibility shading, velocity for
+		// TAA / FSR 2, mesh blend), with MSAA, or when occlusion culling runs on its own list after the compute effects start.
+		const bool gg_dp = wi::renderer::gg_depth_prepass
+			&& getMSAASampleCount() == 1
+			&& !visibility_shading_in_compute
+			&& !visibilityResources.IsValid()
+			&& !rtVelocity.IsValid()
+			&& !(getMeshBlendEnabled() && visibility_main.IsMeshBlendVisible())
+			&& !wi::renderer::GetSurfelGIEnabled()
+			&& getAO() != AO_RTAO
+			&& (gg_render_merge_lists || !getOcclusionCullingEnabled());
+
+		auto gg_record_occlusion = [this, gg_dp](CommandList cmd, bool gg_second_chance_prepass) {
 			GraphicsDevice* device = wi::graphics::GetDevice();
 			auto gg_range = wi::profiler::BeginRangeCPU("RP3D-rec Occlusion"); // GGMAX 1.32
 
@@ -1292,7 +1306,7 @@ namespace wi
 						ResourceState::SHADER_RESOURCE_COMPUTE
 					),
 				};
-				device->RenderPassBegin(rp_sc, arraysize(rp_sc), cmd);
+				device->RenderPassBegin(rp_sc, gg_dp ? 1u : (uint32_t)arraysize(rp_sc), cmd); // GGMAX 3.185
 				Rect scissor_sc = GetScissorInternalResolution();
 				device->BindScissorRects(1, &scissor_sc, cmd);
 				Viewport vp_sc;
@@ -1324,7 +1338,7 @@ namespace wi
 		cmd = device->BeginCommandList();
 		CommandList cmd_maincamera_prepass = cmd;
 		const bool gg_merge_occlusion = gg_render_merge_lists && getOcclusionCullingEnabled(); // GGMAX 1.40
-		wi::jobsystem::Execute(ctx, [this, cmd, gg_merge_occlusion, &gg_record_occlusion](wi::jobsystem::JobArgs args) {
+		wi::jobsystem::Execute(ctx, [this, cmd, gg_merge_occlusion, gg_dp, &gg_record_occlusion](wi::jobsystem::JobArgs args) {
 
 			GraphicsDevice* device = wi::graphics::GetDevice();
 			auto gg_range_cpu = wi::profiler::BeginRangeCPU("RP3D-rec Prepass"); // GGMAX 1.32
@@ -1374,7 +1388,7 @@ namespace wi
 					ResourceState::SHADER_RESOURCE_COMPUTE
 				),
 			};
-			device->RenderPassBegin(rp, arraysize(rp), cmd);
+			device->RenderPassBegin(rp, gg_dp ? 1u : (uint32_t)arraysize(rp), cmd); // GGMAX 3.185: the depth buffer alone
 
 			device->EventBegin("Opaque Z-prepass", cmd);
 			auto range = wi::profiler::BeginRangeGPU("Z-Prepass", cmd);
@@ -1473,6 +1487,8 @@ namespace wi
 			{
 				gg_record_occlusion(cmd, true); // GGMAX BR-0056: + the second-chance pre-pass (this list feeds the compute effects)
 			}
+			if (gg_dp) // GGMAX 3.185: readable for the compute effects; the opaque pass takes it back
+				device->Barrier(GPUBarrier::Image(&depthBuffer_Main, ResourceState::DEPTHSTENCIL, ResourceState::SHADER_RESOURCE), cmd);
 
 			wi::profiler::EndRange(gg_range_cpu); // GGMAX 1.32
 		});
@@ -1487,7 +1503,7 @@ namespace wi
 			device->WaitCommandList(cmd, video_cmd);
 		}
 		CommandList cmd_maincamera_compute_effects = cmd;
-		wi::jobsystem::Execute(ctx, [this, cmd](wi::jobsystem::JobArgs args) {
+		wi::jobsystem::Execute(ctx, [this, cmd, gg_dp](wi::jobsystem::JobArgs args) {
 
 			GraphicsDevice* device = wi::graphics::GetDevice();
 			auto gg_range = wi::profiler::BeginRangeCPU("RP3D-rec ComputeFX"); // GGMAX 1.32
@@ -1509,7 +1525,8 @@ namespace wi
 				visibilityResources,
 				rtPrimitiveID_render,
 				rtCustomDepth,   // GGMAX 3.77
-				cmd
+				cmd,
+				gg_dp ? &depthBuffer_Main : nullptr // GGMAX 3.185
 			);
 
 			// GGMAX 3.179: where is the water visible - for the reflection crop of a coming frame
@@ -1942,11 +1959,13 @@ namespace wi
 		// Main camera opaque color pass:
 		cmd = device->BeginCommandList();
 		device->WaitCommandList(cmd, cmd_maincamera_compute_effects);
-		wi::jobsystem::Execute(ctx, [this, cmd](wi::jobsystem::JobArgs args) {
+		wi::jobsystem::Execute(ctx, [this, cmd, gg_dp](wi::jobsystem::JobArgs args) {
 
 			GraphicsDevice* device = wi::graphics::GetDevice();
 			auto gg_range_cpu = wi::profiler::BeginRangeCPU("RP3D-rec Opaque"); // GGMAX 1.32
 			device->EventBegin("Opaque Scene", cmd);
+			if (gg_dp) // GGMAX 3.185
+				device->Barrier(GPUBarrier::Image(&depthBuffer_Main, ResourceState::SHADER_RESOURCE, ResourceState::DEPTHSTENCIL), cmd);
 
 			wi::renderer::BindCameraCB(
 				*camera,
@@ -2740,6 +2759,7 @@ namespace wi
 		// Draw only the ocean first, fog and lightshafts will be blended on top:
 		if (scene->weather.IsOceanEnabled() && scene->ocean.IsValid() && (!scene->ocean.IsOccluded() || !wi::renderer::GetOcclusionCullingEnabled()))
 		{
+			auto gg_range_ocean = wi::profiler::BeginRangeGPU("Ocean - Draw (+ scene copy)", cmd); // GGMAX 3.185: was unlabelled
 			device->EventBegin("Copy scene tex only mip0 for ocean", cmd);
 			wi::renderer::Postprocess_Downsample4x(rtMain, rtSceneCopy, cmd);
 			device->EventEnd(cmd);
@@ -2754,6 +2774,7 @@ namespace wi
 			);
 
 			device->RenderPassEnd(cmd);
+			wi::profiler::EndRange(gg_range_ocean);
 		}
 
 		// GGMAX 3.120: a GG stand-in water surface seen from BELOW (Water Bake's opaque ceiling) draws HERE, in the

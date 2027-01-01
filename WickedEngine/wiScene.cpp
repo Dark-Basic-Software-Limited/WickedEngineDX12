@@ -265,7 +265,14 @@ namespace wi::scene
 				device->SetName(&instanceUploadBuffer[i], "Scene::instanceUploadBuffer");
 			}
 		}
-		instanceArrayMapped = (ShaderMeshInstance*)instanceUploadBuffer[cpu_gpu_mapped_resource_index].mapped_data;
+		if (instanceBuffer.IsValid()) // GGMAX 3.185: see GGDeltaUpload
+		{
+			if (gg_delta_instances.cpu.size() < instanceUploadBuffer[0].desc.size)
+				gg_delta_instances.cpu.resize(instanceUploadBuffer[0].desc.size);
+			instanceArrayMapped = (ShaderMeshInstance*)gg_delta_instances.cpu.data();
+		}
+		else
+			instanceArrayMapped = (ShaderMeshInstance*)instanceUploadBuffer[cpu_gpu_mapped_resource_index].mapped_data;
 
 		materialArraySize = materials.GetCount();
 		if (impostors.GetCount() > 0)
@@ -303,7 +310,14 @@ namespace wi::scene
 				device->SetName(&materialUploadBuffer[i], "Scene::materialUploadBuffer");
 			}
 		}
-		materialArrayMapped = (ShaderMaterial*)materialUploadBuffer[cpu_gpu_mapped_resource_index].mapped_data;
+		if (materialBuffer.IsValid()) // GGMAX 3.185: see GGDeltaUpload
+		{
+			if (gg_delta_materials.cpu.size() < materialUploadBuffer[0].desc.size)
+				gg_delta_materials.cpu.resize(materialUploadBuffer[0].desc.size);
+			materialArrayMapped = (ShaderMaterial*)gg_delta_materials.cpu.data();
+		}
+		else
+			materialArrayMapped = (ShaderMaterial*)materialUploadBuffer[cpu_gpu_mapped_resource_index].mapped_data;
 
 		if (textureStreamingFeedbackBuffer.desc.size < materialArraySize * sizeof(uint32_t))
 		{
@@ -382,11 +396,32 @@ namespace wi::scene
 			});
 
 			// Scan mesh subset counts and skinning data sizes to allocate GPU geometry data:
-			geometryAllocator.store(0u);
+			// GGMAX 3.185: a mesh keeps its place in the geometry table (see gg_meshlet_ranges in RunObjectUpdateSystem)
+			if (gg_geometry_ranges.size() != meshes.GetCount() || (gg_geometry_packed != 0 && gg_geometry_end.load() > gg_geometry_packed * 2 + 4096))
+			{
+				gg_geometry_ranges.clear();
+				gg_geometry_ranges.resize(meshes.GetCount());
+				gg_geometry_end.store(0u);
+				gg_geometry_packed = 0;
+			}
+			else if (gg_geometry_packed == 0)
+			{
+				gg_geometry_packed = gg_geometry_end.load();
+			}
+			geometryAllocator.store(gg_geometry_end.load());
 			skinningAllocator.store(0u);
 			wi::jobsystem::Dispatch(ctx, (uint32_t)meshes.GetCount(), small_subtask_groupsize, [&](wi::jobsystem::JobArgs args) {
 				MeshComponent& mesh = meshes[args.jobIndex];
-				mesh.geometryOffset = geometryAllocator.fetch_add((uint32_t)mesh.subsets.size());
+				GGKeptRange& gg_range = gg_geometry_ranges[args.jobIndex]; // GGMAX 3.185
+				if (gg_range.count != (uint32_t)mesh.subsets.size())
+				{
+					gg_range.count = (uint32_t)mesh.subsets.size();
+					gg_range.offset = geometryAllocator.fetch_add(gg_range.count);
+					const uint32_t end = gg_range.offset + gg_range.count;
+					uint32_t old = gg_geometry_end.load(std::memory_order_relaxed);
+					while (old < end && !gg_geometry_end.compare_exchange_weak(old, end, std::memory_order_relaxed)) {}
+				}
+				mesh.geometryOffset = gg_range.offset;
 				skinningAllocator.fetch_add(uint32_t(mesh.morph_targets.size() * sizeof(MorphTargetGPU)));
 			});
 			wi::jobsystem::Dispatch(ctx, (uint32_t)armatures.GetCount(), small_subtask_groupsize, [&](wi::jobsystem::JobArgs args) {
@@ -521,7 +556,14 @@ namespace wi::scene
 				device->SetName(&geometryUploadBuffer[i], "Scene::geometryUploadBuffer");
 			}
 		}
-		geometryArrayMapped = (ShaderGeometry*)geometryUploadBuffer[cpu_gpu_mapped_resource_index].mapped_data;
+		if (geometryBuffer.IsValid()) // GGMAX 3.185: see GGDeltaUpload
+		{
+			if (gg_delta_geometries.cpu.size() < geometryUploadBuffer[0].desc.size)
+				gg_delta_geometries.cpu.resize(geometryUploadBuffer[0].desc.size);
+			geometryArrayMapped = (ShaderGeometry*)gg_delta_geometries.cpu.data();
+		}
+		else
+			geometryArrayMapped = (ShaderGeometry*)geometryUploadBuffer[cpu_gpu_mapped_resource_index].mapped_data;
 
 		// Skinning data size is ready at this point:
 		skinningDataSize = skinningAllocator.load();
@@ -5760,7 +5802,19 @@ namespace wi::scene
 		matrix_objects_prev.resize(objects.GetCount());
 		occlusion_results_objects.resize(objects.GetCount());
 
-		meshletAllocator.store(0u);
+		// GGMAX 3.185: start over when the object count changes or replaced ranges have doubled the list
+		if (gg_meshlet_ranges.size() != objects.GetCount() || (gg_meshlet_packed != 0 && gg_meshlet_end.load() > gg_meshlet_packed * 2 + 65536))
+		{
+			gg_meshlet_ranges.clear();
+			gg_meshlet_ranges.resize(objects.GetCount());
+			gg_meshlet_end.store(0u);
+			gg_meshlet_packed = 0;
+		}
+		else if (gg_meshlet_packed == 0)
+		{
+			gg_meshlet_packed = gg_meshlet_end.load(); // the frame after a full hand out
+		}
+		meshletAllocator.store(gg_meshlet_end.load()); // hair, emitters and new ranges come after the kept ones
 
 		parallel_bounds.clear();
 		parallel_bounds.resize((size_t)wi::jobsystem::DispatchGroupCount((uint32_t)objects.GetCount(), small_subtask_groupsize));
@@ -6023,7 +6077,18 @@ namespace wi::scene
 				inst.baseGeometryCount = (uint)mesh.subsets.size();
 				inst.geometryOffset = inst.baseGeometryOffset + first_subset;
 				inst.geometryCount = last_subset - first_subset;
-				inst.meshletOffset = meshletAllocator.fetch_add(mesh.meshletCount, std::memory_order_relaxed);
+				{
+					GGKeptRange& gg_range = gg_meshlet_ranges[args.jobIndex]; // GGMAX 3.185
+					if (gg_range.count != mesh.meshletCount)
+					{
+						gg_range.offset = meshletAllocator.fetch_add(mesh.meshletCount, std::memory_order_relaxed);
+						gg_range.count = mesh.meshletCount;
+						const uint32_t end = gg_range.offset + gg_range.count;
+						uint32_t old = gg_meshlet_end.load(std::memory_order_relaxed);
+						while (old < end && !gg_meshlet_end.compare_exchange_weak(old, end, std::memory_order_relaxed)) {}
+					}
+					inst.meshletOffset = gg_range.offset;
+				}
 				inst.fadeDistance = object.fadeDistance;
 				inst.center = object.center;
 				inst.radius = object.radius;

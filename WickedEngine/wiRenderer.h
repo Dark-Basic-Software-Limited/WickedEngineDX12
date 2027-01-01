@@ -49,6 +49,10 @@ namespace wi::renderer
 	// planar reflection, anisotropic, clearcoat, cloth, interior mapping) with the base PBR shader
 	// and skip tessellation. UNLIT, WATER, CARTOON and TERRAINBLENDED are left alone - see the
 	// note at the variant selection in wiRenderer.cpp.
+	extern bool gg_depth_prepass; // GGMAX 3.185: the main prepass draws depth only, texture_depth comes from the depth buffer
+	extern bool gg_wetmap_cull_objects; // GGMAX 3.185
+	extern bool gg_delta_upload; // GGMAX 3.185
+	extern std::atomic<uint64_t> gg_dbg_delta_bytes, gg_dbg_delta_total;
 	extern int gg_super_quick_objects;
 	// GGMAX 3.89: Water Reflection Size. Width in pixels of the planar reflection render
 	// target. 0 = stock, which is GetInternalResolution() / 4 in each axis - 384x200 on a
@@ -695,7 +699,8 @@ namespace wi::renderer
 		const VisibilityResources& res,
 		const wi::graphics::Texture& input_primitiveID, // can be MSAA
 		const wi::graphics::Texture& input_customDepth, // GGMAX 3.77: depth for ID-less draws
-		wi::graphics::CommandList cmd
+		wi::graphics::CommandList cmd,
+		const wi::graphics::Texture* gg_input_depth = nullptr // GGMAX 3.185
 	);
 	void Visibility_Surface(
 		const VisibilityResources& res,

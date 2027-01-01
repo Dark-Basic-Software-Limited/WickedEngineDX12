@@ -1955,6 +1955,7 @@ void LoadShaders()
 	}
 
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_VISIBILITY_RESOLVE], "visibility_resolveCS.cso"); });
+	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_GG_DEPTHRESOLVE], "gg_depthresolveCS.cso"); }); // GGMAX 3.185
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_VISIBILITY_RESOLVE_MSAA], "visibility_resolveCS_MSAA.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_VISIBILITY_SKY], "visibility_skyCS.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_VISIBILITY_VELOCITY], "visibility_velocityCS.cso"); });
@@ -8325,6 +8326,51 @@ void UpdatePerFrameData(
 	frameCB.decals = ShaderEntityIterator(decalarray_offset, decalarray_count);
 	frameCB.forces = ShaderEntityIterator(forcefieldarray_offset, forcefieldarray_count);
 }
+// GGMAX 3.185: copies the blocks of delta.cpu that differ from what the GPU buffer holds (see Scene::GGDeltaUpload). One block in 64 is
+// sent anyway each frame, so a copy that was recorded but never ran on the GPU heals within a second.
+bool gg_delta_upload = true;
+std::atomic<uint64_t> gg_dbg_delta_bytes{ 0 }, gg_dbg_delta_total{ 0 };
+static void GG_DeltaUpload(Scene::GGDeltaUpload& delta, const GPUBuffer& target, const GPUBuffer& upload, size_t size, CommandList cmd)
+{
+	constexpr size_t block = 4096;
+	if (upload.mapped_data == nullptr || delta.cpu.size() < size || size == 0)
+		return;
+	const void* id = target.internal_state.get();
+	const bool all = !gg_delta_upload || delta.target != id;
+	delta.target = id;
+	const size_t held = delta.sent.size();
+	if (held < size)
+		delta.sent.resize(delta.cpu.size());
+	delta.refresh++;
+	size_t run = 0, run_end = 0; // [run, run_end) waits to be copied
+	auto flush = [&]() {
+		if (run_end > run)
+		{
+			std::memcpy((uint8_t*)upload.mapped_data + run, delta.cpu.data() + run, run_end - run);
+			device->CopyBuffer(&target, run, &upload, run, run_end - run, cmd);
+			gg_dbg_delta_bytes.fetch_add(run_end - run, std::memory_order_relaxed);
+		}
+	};
+	uint32_t index = 0;
+	for (size_t o = 0; o < size; o += block, ++index)
+	{
+		const size_t n = std::min(block, size - o);
+		const bool changed = all || o + n > held || ((index + delta.refresh) & 63u) == 0
+			|| std::memcmp(delta.cpu.data() + o, delta.sent.data() + o, n) != 0;
+		if (!changed)
+			continue;
+		std::memcpy(delta.sent.data() + o, delta.cpu.data() + o, n);
+		if (o != run_end)
+		{
+			flush();
+			run = o;
+		}
+		run_end = o + n;
+	}
+	flush();
+	gg_dbg_delta_total.fetch_add(size, std::memory_order_relaxed);
+}
+
 void UpdateRenderData(
 	const Visibility& vis,
 	const FrameCB& frameCB,
@@ -8377,40 +8423,22 @@ void UpdateRenderData(
 
 	if (vis.scene->instanceBuffer.IsValid() && vis.scene->instanceArraySize > 0)
 	{
-		device->CopyBuffer(
-			&vis.scene->instanceBuffer,
-			0,
-			&vis.scene->instanceUploadBuffer[vis.scene->cpu_gpu_mapped_resource_index],
-			0,
-			vis.scene->instanceArraySize * sizeof(ShaderMeshInstance),
-			cmd
-		);
+		GG_DeltaUpload(vis.scene->gg_delta_instances, vis.scene->instanceBuffer, vis.scene->instanceUploadBuffer[vis.scene->cpu_gpu_mapped_resource_index],
+			vis.scene->instanceArraySize * sizeof(ShaderMeshInstance), cmd); // GGMAX 3.185
 		PushBarrier(GPUBarrier::Buffer(&vis.scene->instanceBuffer, ResourceState::COPY_DST, ResourceState::SHADER_RESOURCE));
 	}
 
 	if (vis.scene->geometryBuffer.IsValid() && vis.scene->geometryArraySize > 0)
 	{
-		device->CopyBuffer(
-			&vis.scene->geometryBuffer,
-			0,
-			&vis.scene->geometryUploadBuffer[vis.scene->cpu_gpu_mapped_resource_index],
-			0,
-			vis.scene->geometryArraySize * sizeof(ShaderGeometry),
-			cmd
-		);
+		GG_DeltaUpload(vis.scene->gg_delta_geometries, vis.scene->geometryBuffer, vis.scene->geometryUploadBuffer[vis.scene->cpu_gpu_mapped_resource_index],
+			vis.scene->geometryArraySize * sizeof(ShaderGeometry), cmd); // GGMAX 3.185
 		PushBarrier(GPUBarrier::Buffer(&vis.scene->geometryBuffer, ResourceState::COPY_DST, ResourceState::SHADER_RESOURCE));
 	}
 
 	if (vis.scene->materialBuffer.IsValid() && vis.scene->materialArraySize > 0)
 	{
-		device->CopyBuffer(
-			&vis.scene->materialBuffer,
-			0,
-			&vis.scene->materialUploadBuffer[vis.scene->cpu_gpu_mapped_resource_index],
-			0,
-			vis.scene->materialArraySize * sizeof(ShaderMaterial),
-			cmd
-		);
+		GG_DeltaUpload(vis.scene->gg_delta_materials, vis.scene->materialBuffer, vis.scene->materialUploadBuffer[vis.scene->cpu_gpu_mapped_resource_index],
+			vis.scene->materialArraySize * sizeof(ShaderMaterial), cmd); // GGMAX 3.185
 		PushBarrier(GPUBarrier::Buffer(&vis.scene->materialBuffer, ResourceState::COPY_DST, ResourceState::SHADER_RESOURCE));
 	}
 
@@ -8728,6 +8756,10 @@ void UpdateRenderData(
 			// (the load/paint flicker isolated by the manual knob bisect, Round E).
 			if (vis.scene->geometryArrayMapped != nullptr)
 			{
+				// GGMAX 3.185: the geometry table was compared and copied above, so a patched entry gets its own small copy
+				const bool gg_own_copy = vis.scene->geometryBuffer.IsValid() && !hair_updates.empty();
+				if (gg_own_copy)
+					device->Barrier(GPUBarrier::Buffer(&vis.scene->geometryBuffer, ResourceState::SHADER_RESOURCE, ResourceState::COPY_DST), cmd);
 				for (auto& hair_update : hair_updates)
 				{
 					const HairParticleSystem& hair = *hair_update.hair;
@@ -8735,8 +8767,20 @@ void UpdateRenderData(
 					{
 						ShaderGeometry* gg_geometry = vis.scene->geometryArrayMapped + hair.gg_geometry_index;
 						gg_geometry->vb_pre = hair.vb_pos[0].descriptor_srv;
+						if (gg_own_copy)
+						{
+							const uint64_t gg_at = hair.gg_geometry_index * sizeof(ShaderGeometry);
+							auto gg_mem = device->AllocateGPU(sizeof(ShaderGeometry), cmd);
+							std::memcpy(gg_mem.data, gg_geometry, sizeof(ShaderGeometry));
+							device->CopyBuffer(&vis.scene->geometryBuffer, gg_at, &gg_mem.buffer, gg_mem.offset, sizeof(ShaderGeometry), cmd);
+							auto& gg_sent = vis.scene->gg_delta_geometries.sent;
+							if (gg_at + sizeof(ShaderGeometry) <= gg_sent.size())
+								std::memcpy(gg_sent.data() + gg_at, gg_geometry, sizeof(ShaderGeometry));
+						}
 					}
 				}
+				if (gg_own_copy)
+					device->Barrier(GPUBarrier::Buffer(&vis.scene->geometryBuffer, ResourceState::COPY_DST, ResourceState::SHADER_RESOURCE), cmd);
 			}
 		}
 		hair_updates.clear();
@@ -15474,6 +15518,7 @@ void RefreshLightmaps(const Scene& scene, CommandList cmd)
 
 }
 
+bool gg_wetmap_cull_objects = true; // GGMAX 3.185
 void RefreshWetmaps(const Visibility& vis, CommandList cmd)
 {
 	if (!vis.scene->IsWetmapProcessingRequired())
@@ -15520,7 +15565,8 @@ void RefreshWetmaps(const Visibility& vis, CommandList cmd)
 			push.gg_force_dry = 2;
 
 		// GGMAX 3.159 (BR-0009 FPS): terrain chunks whose wetness cannot change (see gg_terrain_wetmap_cull)
-		if ((object.GetFilterMask() & FILTER_TERRAIN) && objectIndex < vis.scene->aabb_objects.size())
+		// GGMAX 3.185: and every other object - the rule reads only the world box, which follows a moving object every frame
+		if (((object.GetFilterMask() & FILTER_TERRAIN) || gg_wetmap_cull_objects) && objectIndex < vis.scene->aabb_objects.size())
 		{
 			const AABB& gg_box = vis.scene->aabb_objects[objectIndex];
 			const bool gg_ocean = vis.scene->weather.IsOceanEnabled();
@@ -16092,7 +16138,8 @@ void Visibility_Prepare(
 	const VisibilityResources& res,
 	const Texture& input_primitiveID, // can be MSAA
 	const Texture& input_customDepth, // GGMAX 3.77: depth for ID-less draws
-	CommandList cmd
+	CommandList cmd,
+	const Texture* gg_input_depth // GGMAX 3.185: the drawn depth buffer; the two above are not read then
 )
 {
 	device->EventBegin("Visibility_Prepare", cmd);
@@ -16128,7 +16175,7 @@ void Visibility_Prepare(
 		device->EventBegin("Resolve", cmd);
 		const bool msaa = input_primitiveID.GetDesc().sample_count > 1;
 
-		device->BindResource(&input_primitiveID, 0, cmd);
+		device->BindResource(gg_input_depth ? gg_input_depth : &input_primitiveID, 0, cmd);
 		// GGMAX 3.77: prepass RT1. A zero PrimitiveID means "nothing wrote an ID here", which
 		// is NOT the same as sky - the GG customDraw passes write real depth and no ID.
 		device->BindResource(&input_customDepth, 1, cmd);
@@ -16191,11 +16238,11 @@ void Visibility_Prepare(
 		}
 		FlushBarriers(cmd);
 
-		if (res.depthbuffer)
+		if (res.depthbuffer && !gg_input_depth) // GGMAX 3.185: every texel is written below
 		{
 			device->ClearUAV(res.depthbuffer, 0, cmd);
 		}
-		if (res.lineardepth)
+		if (res.lineardepth && !gg_input_depth)
 		{
 			device->ClearUAV(res.lineardepth, 0, cmd);
 		}
@@ -16205,7 +16252,7 @@ void Visibility_Prepare(
 		}
 		device->Barrier(GPUBarrier::Memory(), cmd);
 
-		device->BindComputeShader(&shaders[msaa ? CSTYPE_VISIBILITY_RESOLVE_MSAA : CSTYPE_VISIBILITY_RESOLVE], cmd);
+		device->BindComputeShader(&shaders[gg_input_depth ? CSTYPE_GG_DEPTHRESOLVE : (msaa ? CSTYPE_VISIBILITY_RESOLVE_MSAA : CSTYPE_VISIBILITY_RESOLVE)], cmd);
 
 		device->Dispatch(
 			tile_count.x,

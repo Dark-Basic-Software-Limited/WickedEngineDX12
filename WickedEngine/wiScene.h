@@ -257,6 +257,20 @@ namespace wi::scene
 		size_t instanceArraySize = 0;
 		wi::graphics::GPUBuffer instanceBuffer;
 
+		// GGMAX 3.185: DELTA UPLOAD. instanceArrayMapped / materialArrayMapped point at `cpu`, ordinary memory, when there is a separate
+		// GPU buffer; the renderer (GG_DeltaUpload) compares it with `sent`, what the GPU buffer holds, and copies only the blocks that
+		// differ. Before, every instance (256 bytes) and material (384) went over the bus every frame: 0.5 ms on a RX 6500 XT.
+		struct GGDeltaUpload
+		{
+			wi::vector<uint8_t> cpu;
+			wi::vector<uint8_t> sent;
+			const void* target = nullptr;	// the GPU buffer `sent` describes
+			uint32_t refresh = 0;			// rolling refresh cursor
+		};
+		mutable GGDeltaUpload gg_delta_instances;
+		mutable GGDeltaUpload gg_delta_materials;
+		mutable GGDeltaUpload gg_delta_geometries;
+
 		// Geometries for bindless visiblity indexing:
 		//	contains in order:
 		//		1) meshes * mesh.subsetCount
@@ -281,6 +295,15 @@ namespace wi::scene
 		// Meshlets:
 		wi::graphics::GPUBuffer meshletBuffer;
 		std::atomic<uint32_t> meshletAllocator{ 0 };
+		// GGMAX 3.185: an object keeps its meshlet range from frame to frame. The parallel jobs handed the ranges out in whatever order they
+		// ran, so every instance differed every frame and the delta upload had nothing to skip.
+		struct GGKeptRange { uint32_t offset = 0; uint32_t count = ~0u; };
+		wi::vector<GGKeptRange> gg_geometry_ranges;		// by mesh index: the same for the meshes' geometry entries
+		std::atomic<uint32_t> gg_geometry_end{ 0 };
+		uint32_t gg_geometry_packed = 0;
+		wi::vector<GGKeptRange> gg_meshlet_ranges;		// by object index
+		std::atomic<uint32_t> gg_meshlet_end{ 0 };		// end of the highest range in gg_meshlet_ranges
+		uint32_t gg_meshlet_packed = 0;					// gg_meshlet_end after the last full hand out
 
 		// Skinning GPU data containining all bones, all morph descriptions:
 		wi::graphics::GPUBuffer skinningUploadBuffer[wi::graphics::GraphicsDevice::GetBufferCount()];

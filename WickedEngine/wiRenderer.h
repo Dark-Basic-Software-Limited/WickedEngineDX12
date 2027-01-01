@@ -95,6 +95,7 @@ namespace wi::renderer
 
 	// GGMAX 2.09: first-person weapon depth carve (DX11 BLENDMODE_FORCEDEPTH). Same selection-time
 	// nature as the flag above — live-toggleable via the harness SET_WEAPONDEPTH, no reload.
+	extern int gg_weapon_front_first; // GGMAX 3.185
 	extern bool gg_weapon_forcedepth;
 	// GGMAX BR-0061: true = skip the first-person weapon set in every pass - the game mirrors its bHideWeapons
 	// (Lua SetWeaponArmsVisible) here, as DX11 skipped SHADERTYPE_WEAPON.

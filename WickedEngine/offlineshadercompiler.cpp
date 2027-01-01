@@ -457,6 +457,11 @@ int main(int argc, char* argv[])
 		// same but with TRANSPARENT:
 		shaders.back().permutations.emplace_back().defines = x;
 		shaders.back().permutations.back().defines.push_back("TRANSPARENT");
+
+		// GGMAX 3.185: and for the pipelines without depth write:
+		shaders.back().permutations.emplace_back().defines = x;
+		shaders.back().permutations.back().defines.push_back("TRANSPARENT");
+		shaders.back().permutations.back().defines.push_back("GG_EARLY_NOWRITE");
 	}
 
 	// permutations for visibility_surfaceCS:

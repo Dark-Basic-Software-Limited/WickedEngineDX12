@@ -7,6 +7,8 @@
 
 namespace wi
 {
+	extern uint32_t gg_ocean_grid_detail; // GGMAX 3.185, see wiOcean.cpp
+
 	class Ocean
 	{
 	public:

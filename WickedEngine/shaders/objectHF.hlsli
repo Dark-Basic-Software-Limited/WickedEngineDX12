@@ -659,7 +659,10 @@ PixelInput main(VertexInput input)
 #define APPEND_COVERAGE_OUTPUT , out uint coverage : SV_Coverage
 #endif // DISABLE_ALPHATEST
 
-#ifdef EARLY_DEPTH_STENCIL
+#if defined(EARLY_DEPTH_STENCIL) || defined(GG_EARLY_NOWRITE)
+// GGMAX 3.185: GG_EARLY_NOWRITE = the transparent shader for pipelines that do not write depth. write_mipmap_feedback below is a UAV
+// write, and a shader with one is only depth-tested AFTER it ran unless this attribute is there: every hidden transparent pixel was lit in
+// full. With no depth write the early test gives the same picture, alpha cutouts included.
 [earlydepthstencil]
 #endif // EARLY_DEPTH_STENCIL
 
@@ -685,7 +688,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 
 	const min16uint2 pixel = input.pos.xy; // no longer pixel center!
 	const float2 ScreenCoord = input.pos.xy * camera.internal_resolution_rcp; // use pixel center!
-	
+
 	Surface surface;
 	surface.init();
 	surface.P = input.GetPos3D();

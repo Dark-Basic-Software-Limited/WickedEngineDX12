@@ -290,6 +290,9 @@ bool gg_transparent_doublesided_nodepthwrite = true;
 //
 // Revert with setup.ini `weaponforcedepth=0`, or live with the harness `SET_WEAPONDEPTH 0`.
 bool gg_weapon_forcedepth = true;
+// GGMAX 3.185: 1 = the weapon's front faces draw before its back-face fill. They write depth, so the fill (depth-tested) is then shaded only
+// where no front face is (barrel bores, open cuffs) instead of under the whole weapon. 0 = fill first (until 3.184). 2 = no fill (timing only).
+int gg_weapon_front_first = 1;
 
 // GGMAX 2.14: the SECOND half of the DX11 weapon look — SHADERTYPE_WEAPON / WEAPON_SHADOW.
 // DX11 pulled the shading position to 1/3 camera distance inside DirectionalLight/PointLight/
@@ -2028,6 +2031,21 @@ void LoadShaders()
 
 	});
 
+	wi::jobsystem::Dispatch(objectps_ctx, MaterialComponent::SHADERTYPE_COUNT, 1, [](wi::jobsystem::JobArgs args) {
+
+		auto defines = MaterialComponent::shaderTypeDefines[args.jobIndex]; // GGMAX 3.185
+		defines.push_back("TRANSPARENT");
+		defines.push_back("GG_EARLY_NOWRITE");
+		LoadShader(
+			ShaderStage::PS,
+			shaders[PSTYPE_OBJECT_GG_TRANSPARENT_EARLY_BEGIN + args.jobIndex],
+			"objectPS.cso",
+			ShaderModel::SM_6_0,
+			defines // permutation defines
+		);
+
+	});
+
 	// ★★★ GGMAX 3.34: SUPER QUICK OBJECTS - the three cut-down opaque pixel shaders.
 	//
 	// Same source file as the stock object PS, one extra define each, so they can never drift out
@@ -2864,6 +2882,12 @@ void LoadShaders()
 									}
 
 									SHADERTYPE realPS = GetPSTYPE((RENDERPASS)renderPass, alphatest, transparency, (MaterialComponent::SHADERTYPE)shaderType);
+									// GGMAX 3.185: the pipelines below on DSSTYPE_DEPTHREAD. Not hair (NODEPTHWRITE): it writes stencil, which a cutout must not
+									if (renderPass == RENDERPASS_MAIN && transparency
+										&& (gg_depthmode == GGDEPTHMODE_FORCEDEPTH_FILL || (gg_depthmode == GGDEPTHMODE_STOCK && blendMode == BLENDMODE_ADDITIVE)))
+									{
+										realPS = SHADERTYPE(PSTYPE_OBJECT_GG_TRANSPARENT_EARLY_BEGIN + shaderType);
+									}
 									desc.ps = realPS < SHADERTYPE_COUNT ? &shaders[realPS] : nullptr;
 
 									switch (blendMode)
@@ -5077,6 +5101,7 @@ void RenderMeshes(
 
 			const PipelineState* pso = nullptr;
 			const PipelineState* pso_backside = nullptr; // only when separate backside rendering is required (transparent doublesided)
+			bool gg_backside_last = false; // GGMAX 3.185, see gg_weapon_front_first
 			{
 				if (wireframe && renderPass != RENDERPASS_ENVMAPCAPTURE)
 				{
@@ -5356,6 +5381,8 @@ void RenderMeshes(
 						else
 						{
 							if (pso_backside != nullptr && !pso_backside->IsValid()) pso_backside = nullptr;
+							if (gg_weapon_front_first == 2) pso_backside = nullptr;
+							gg_backside_last = gg_weapon_front_first == 1;
 							gg_dbg_forcedepth_draws.fetch_add(1, std::memory_order_relaxed);
 						}
 					}
@@ -5543,8 +5570,10 @@ void RenderMeshes(
 				gg_dbg_terrain_tris[renderPass][(flags & DRAWSCENE_MAINCAMERA) ? 0 : 1].fetch_add(gg_tiled ? uint64_t(gg_drawn_indices / 3u) : uint64_t(subset.indexCount / 3u) * instancedBatch.instanceCount * ((pso_backside != nullptr && pso_backside->IsValid()) ? 2u : 1u), std::memory_order_relaxed);
 			}
 
-			if (pso_backside != nullptr &&pso_backside->IsValid())
+			auto gg_draw_backside = [&]()
 			{
+				if (pso_backside == nullptr || !pso_backside->IsValid())
+					return;
 				device->BindPipelineState(pso_backside, cmd);
 				device->PushConstants(&push, sizeof(push), cmd);
 				if (meshShaderPSO)
@@ -5555,7 +5584,9 @@ void RenderMeshes(
 				{
 					device->DrawIndexedInstanced(subset.indexCount, instancedBatch.instanceCount, indexOffset, 0, 0, cmd);
 				}
-			}
+			};
+			if (!gg_backside_last)
+				gg_draw_backside();
 
 			device->BindPipelineState(pso, cmd);
 			device->PushConstants(&push, sizeof(push), cmd);
@@ -5581,6 +5612,8 @@ void RenderMeshes(
 			{
 				device->DrawIndexedInstanced(subset.indexCount, instancedBatch.instanceCount, indexOffset, 0, 0, cmd);
 			}
+			if (gg_backside_last) // GGMAX 3.185
+				gg_draw_backside();
 
 		}
 	};

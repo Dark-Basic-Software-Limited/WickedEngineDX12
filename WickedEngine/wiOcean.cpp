@@ -16,6 +16,10 @@ using namespace wi::scene;
 
 namespace wi
 {
+	// GGMAX 3.185: screen-space grid detail of the water, 0 = the level's own surfaceDetail (4 = 640 x 360 points, triangles of 4 or 5 pixels)
+	uint32_t gg_ocean_grid_detail = 0;
+	static uint32_t gg_grid(const Ocean::OceanParameters& params) { return gg_ocean_grid_detail > 0 ? std::min(gg_ocean_grid_detail, 8u) : params.surfaceDetail; }
+
 	namespace ocean_internal
 	{
 		Shader		updateSpectrumCS;
@@ -350,7 +354,7 @@ namespace wi
 
 		device->EventBegin("Ocean Simulation", cmd);
 
-		const uint2 dim = uint2(160 * params.surfaceDetail, 90 * params.surfaceDetail);
+		const uint2 dim = uint2(160 * gg_grid(params), 90 * gg_grid(params));
 		OceanCB cb = GetOceanCBAtDim(params, dim);
 
 		device->Barrier(GPUBarrier::Buffer(&constantBuffer, ResourceState::CONSTANT_BUFFER, ResourceState::COPY_DST), cmd);
@@ -513,7 +517,7 @@ namespace wi
 			device->BindPipelineState(&PSO, cmd);
 		}
 
-		const uint2 dim = uint2(160 * params.surfaceDetail, 90 * params.surfaceDetail);
+		const uint2 dim = uint2(160 * gg_grid(params), 90 * gg_grid(params));
 		const uint index_count = dim.x * dim.y * 6;
 		const uint64_t indexbuffer_required_size = index_count * sizeof(uint32_t);
 		static std::mutex locker;

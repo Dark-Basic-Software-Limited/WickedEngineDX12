@@ -18,6 +18,8 @@ namespace wi
 {
 	// GGMAX 3.185: screen-space grid detail of the water, 0 = the level's own surfaceDetail (4 = 640 x 360 points, triangles of 4 or 5 pixels)
 	uint32_t gg_ocean_grid_detail = 0;
+	// GGMAX 3.185: the waves are worked out at most this often a second, 0 = every frame. They depend on the time alone, so no step is lost.
+	float gg_ocean_sim_rate = 0;
 	static uint32_t gg_grid(const Ocean::OceanParameters& params) { return gg_ocean_grid_detail > 0 ? std::min(gg_ocean_grid_detail, 8u) : params.surfaceDetail; }
 
 	namespace ocean_internal
@@ -360,6 +362,17 @@ namespace wi
 		device->Barrier(GPUBarrier::Buffer(&constantBuffer, ResourceState::CONSTANT_BUFFER, ResourceState::COPY_DST), cmd);
 		device->UpdateBuffer(&constantBuffer, &cb, cmd);
 		device->Barrier(GPUBarrier::Buffer(&constantBuffer, ResourceState::COPY_DST, ResourceState::CONSTANT_BUFFER), cmd);
+
+		{
+			static wi::Timer gg_clock;
+			const double now = gg_clock.elapsed_milliseconds();
+			if (gg_ocean_sim_rate > 0 && gg_last_sim_ms >= 0 && now - gg_last_sim_ms < 1000.0 / gg_ocean_sim_rate - 1.0)
+			{
+				device->EventEnd(cmd);
+				return; // GGMAX 3.185: the maps of the last step stand
+			}
+			gg_last_sim_ms = now;
+		}
 
 		device->BindConstantBuffer(&constantBuffer, CB_GETBINDSLOT(OceanCB), cmd);
 

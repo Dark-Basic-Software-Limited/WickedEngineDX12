@@ -9559,6 +9559,23 @@ void DrawWaterRipples(const Visibility& vis, CommandList cmd)
 
 
 
+bool GG_AnyDistortion(const Visibility& vis)
+{
+	if (!gg_skip_output_clears || vis.scene->weather.rain_amount > 0) // rain draws into it too
+		return true;
+	for (uint32_t emitterIndex : vis.visibleEmitters)
+	{
+		if (vis.scene->emitters[emitterIndex].shaderType == wi::EmittedParticleSystem::SOFT_DISTORTION)
+			return true;
+	}
+	for (size_t i = 0; i < vis.scene->sprites.GetCount(); ++i)
+	{
+		const wi::Sprite& sprite = vis.scene->sprites[i];
+		if (!sprite.IsHidden() && sprite.params.isExtractNormalMapEnabled())
+			return true;
+	}
+	return false;
+}
 void DrawSoftParticles(
 	const Visibility& vis,
 	bool distortion,

@@ -8,6 +8,7 @@
 namespace wi
 {
 	extern uint32_t gg_ocean_grid_detail; // GGMAX 3.185, see wiOcean.cpp
+	extern float gg_ocean_sim_rate;
 
 	class Ocean
 	{
@@ -97,6 +98,7 @@ namespace wi
 
 		// occlusion result history bitfield (32 bit->32 frame history)
 		mutable uint32_t occlusionHistory = ~0u;
+		mutable double gg_last_sim_ms = -1; // GGMAX 3.185: when the waves were last worked out, -1 = never
 		mutable int occlusionQueries[wi::graphics::GraphicsDevice::GetBufferCount()];
 		inline bool IsOccluded() const
 		{

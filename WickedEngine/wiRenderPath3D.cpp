@@ -2977,6 +2977,7 @@ namespace wi
 		wi::profiler::EndRange(range_ttail); // GGMAX 2.91: close at the pass boundary
 
 		// Distortion particles:
+		if (wi::renderer::GG_AnyDistortion(visibility_main)) // GGMAX 3.185: nothing that distorts = no pass, and the tonemap reads none
 		{
 			if (rtWaterRipple.IsValid())
 			{
@@ -3206,7 +3207,7 @@ namespace wi
 				getSaturation(),
 				getDitherEnabled(),
 				getColorGradingEnabled() ? (scene->weather.colorGradingMap.IsValid() ? &scene->weather.colorGradingMap.GetTexture() : nullptr) : nullptr,
-				&rtParticleDistortion,
+				wi::renderer::GG_AnyDistortion(visibility_main) ? &rtParticleDistortion : nullptr, // GGMAX 3.185
 				getEyeAdaptionEnabled() ? &luminanceResources.luminance : nullptr,
 				getBloomEnabled() ? &bloomResources.texture_bloom : nullptr,
 				colorspace,

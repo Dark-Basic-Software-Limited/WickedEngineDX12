@@ -575,6 +575,7 @@ namespace wi::renderer
 		wi::graphics::CommandList cmd
 	);
 	// Draw Soft offscreen particles.
+	bool GG_AnyDistortion(const Visibility& vis); // GGMAX 3.185: would the distortion pass draw anything
 	void DrawSoftParticles(
 		const Visibility& vis,
 		bool distortion, 

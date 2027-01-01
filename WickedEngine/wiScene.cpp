@@ -161,6 +161,7 @@ namespace wi::scene
 	bool gg_occlusion_force_all = false;               // GGMAX BR-0056: harness positive control only
 	bool gg_occlusion_sc_invert_test = false;          // GGMAX BR-0056: harness predicate control only
 
+	bool gg_ocean_wets_surfaces = true; // GGMAX 3.185
 	void Scene::Update(float dt)
 	{
 		GraphicsDevice* device = wi::graphics::GetDevice();
@@ -7008,7 +7009,17 @@ namespace wi::scene
 		}
 
 		wetmap_fadeout_time -= dt;
-		if (weather.IsOceanEnabled() || weather.rain_amount > 0)
+		{
+			// GGMAX 3.185: the Wet Surfaces tick box went off - the ground is dry at once, not after 60 seconds of drying
+			static bool gg_wets = true;
+			if (gg_wets != gg_ocean_wets_surfaces)
+			{
+				gg_wets = gg_ocean_wets_surfaces;
+				if (!gg_wets)
+					wetmap_fadeout_time = 0;
+			}
+		}
+		if ((weather.IsOceanEnabled() && gg_ocean_wets_surfaces) || weather.rain_amount > 0)
 		{
 			wetmap_fadeout_time = 60; // allow 60 sec for remaining wetmaps to fade out
 		}

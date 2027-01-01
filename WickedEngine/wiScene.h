@@ -124,6 +124,7 @@ namespace wi::scene
 	unsigned int GG_GetHairKills(const void** out_ret, unsigned int* out_entity, unsigned int* out_parent,
 		unsigned int* out_reason, unsigned int* out_clearcount, unsigned int max_out);
 
+	extern bool gg_ocean_wets_surfaces; // GGMAX 3.185: false = only rain makes wetmaps (GameGuru's Wet Surfaces tick box)
 	struct Scene
 	{
 		virtual ~Scene() = default;

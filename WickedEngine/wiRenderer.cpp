@@ -392,6 +392,7 @@ bool SHADOW_LOD_OVERRIDE = true;
 // the base PBR shader instead, and tessellation is skipped. See the long note at the variant
 // selection in RenderMeshes.
 int gg_super_quick_objects = 0;
+bool gg_skip_output_clears = true; // GGMAX 3.185: blur, FXAA, tonemap, downsample and underwater write every texel of their output - no clear first
 
 Texture shadowMapAtlas;
 Texture shadowMapAtlas_Transparent;
@@ -17053,7 +17054,8 @@ void Postprocess_Blur_Gaussian(
 
 	if (mip_dst < 0)
 	{
-		device->ClearUAV(&temp, 0, cmd);
+		if (!gg_skip_output_clears) // GGMAX 3.185
+			device->ClearUAV(&temp, 0, cmd);
 		device->Barrier(GPUBarrier::Memory(&temp), cmd);
 	}
 
@@ -17093,7 +17095,8 @@ void Postprocess_Blur_Gaussian(
 
 	if (mip_dst < 0)
 	{
-		device->ClearUAV(&output, 0, cmd);
+		if (!gg_skip_output_clears) // GGMAX 3.185
+			device->ClearUAV(&output, 0, cmd);
 		device->Barrier(GPUBarrier::Memory(&output), cmd);
 	}
 
@@ -21454,7 +21457,8 @@ void Postprocess_FXAA(
 
 	device->Barrier(GPUBarrier::Image(&output, output.desc.layout, ResourceState::UNORDERED_ACCESS), cmd);
 
-	device->ClearUAV(&output, 0, cmd);
+	if (!gg_skip_output_clears) // GGMAX 3.185
+		device->ClearUAV(&output, 0, cmd);
 	device->Barrier(GPUBarrier::Memory(&output), cmd);
 
 	device->Dispatch(
@@ -21683,7 +21687,8 @@ void Postprocess_Tonemap(
 
 	device->Barrier(GPUBarrier::Image(&output, output.desc.layout, ResourceState::UNORDERED_ACCESS), cmd);
 
-	device->ClearUAV(&output, 0, cmd);
+	if (!gg_skip_output_clears) // GGMAX 3.185
+		device->ClearUAV(&output, 0, cmd);
 	device->Barrier(GPUBarrier::Memory(&output), cmd);
 
 	device->BindComputeShader(&shaders[CSTYPE_POSTPROCESS_TONEMAP], cmd);
@@ -22696,7 +22701,8 @@ void Postprocess_Downsample4x(
 
 	device->Barrier(GPUBarrier::Image(&output, output.desc.layout, ResourceState::UNORDERED_ACCESS), cmd);
 
-	device->ClearUAV(&output, 0, cmd);
+	if (!gg_skip_output_clears) // GGMAX 3.185
+		device->ClearUAV(&output, 0, cmd);
 	device->Barrier(GPUBarrier::Memory(&output), cmd);
 
 	device->Dispatch(
@@ -22841,7 +22847,8 @@ void Postprocess_Underwater(
 
 	device->Barrier(GPUBarrier::Image(&output, output.desc.layout, ResourceState::UNORDERED_ACCESS), cmd);
 
-	device->ClearUAV(&output, 0, cmd);
+	if (!gg_skip_output_clears) // GGMAX 3.185
+		device->ClearUAV(&output, 0, cmd);
 	device->Barrier(GPUBarrier::Memory(&output), cmd);
 
 	device->Dispatch(

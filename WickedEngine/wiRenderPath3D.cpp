@@ -51,7 +51,13 @@ namespace wi
 	//	    before it — their output is consumed next frame either way)
 	// false = stock list structure.
 	bool gg_render_merge_lists = true;
-	namespace renderer { bool gg_depth_prepass = true; } // GGMAX 3.185
+	namespace renderer
+	{
+		bool gg_depth_prepass = true; // GGMAX 3.185
+		// GGMAX 3.185: the blurred copy of the frame for frosted panels of the ENGINE's own GUI. GameGuru draws its panels with ImGui and its
+		// HUD with plain sprites, so nothing ever read it. Set true before using wi::image background blur.
+		bool gg_gui_background_blur = false;
+	}
 
 	// GGMAX 3.97: per-camera frame constants for render_to_texture cameras.
 	//
@@ -3092,7 +3098,8 @@ namespace wi
 				// rt_first/rt_read for the next consumer exactly like the stage never existed.
 				// GGMAX 3.120: a flat GG plane has no waves - the only reach above the water is the CS's near point
 				// (clip z 0.2 = about 5 x zNear ahead, at most ~10 x zNear below the eye at wide FOV), so 12 x zNear.
-				const float gg_waterline = scene->weather.oceanParameters.waterHeight + (gg_uw_no_ocean ? 12.0f * camera->zNearP : 200.0f);
+				const float gg_waterline = scene->weather.oceanParameters.waterHeight + (gg_uw_no_ocean ? 12.0f * camera->zNearP
+					: std::min(200.0f, scene->ocean.gg_height_bound + 12.0f * camera->zNearP)); // GGMAX 3.185: the level's own highest wave, not always 200
 				if (!gg_skip_underwater_above_water || camera->Eye.y <= gg_waterline)
 				{
 					wi::renderer::Postprocess_Underwater(
@@ -3256,6 +3263,7 @@ namespace wi
 			lastPostprocessRT = rt_read;
 
 			// GUI Background blurring:
+			if (wi::renderer::gg_gui_background_blur) // GGMAX 3.185
 			{
 				auto range = wi::profiler::BeginRangeGPU("GUI Background Blur", cmd);
 				device->EventBegin("GUI Background Blur", cmd);

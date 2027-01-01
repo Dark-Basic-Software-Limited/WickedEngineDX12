@@ -65,6 +65,8 @@ namespace wi::terrain
 	void gg_WaitVirtualTextureJob();     // GGMAX 2.94: join the async VT job before any external Terrain teardown
 	extern bool gg_skip_generation_update; // GGMAX 2.94f: set by the GG bridge from its idle gate; skips the ENGINE-side Generation_Update for the same frame
 	extern uint32_t gg_bake_resolution;   // GGMAX 3.02: per-chunk texture size in bake mode (0 = 256)
+	extern float gg_detail_flat_eps; // GGMAX 3.185
+	extern std::atomic<uint32_t> gg_detail_flat_tiles;
 	extern uint32_t gg_vt_small_roundtrip; // GGMAX 3.184: 0x1 short readback, 0x2 short clears
 	extern int gg_vt_writeback_interval;  // GGMAX 2.94d: VT tile-request round trip cadence in frames (1 = stock every-frame, 4 = default)
 

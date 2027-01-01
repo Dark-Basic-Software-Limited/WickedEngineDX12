@@ -631,6 +631,12 @@ namespace wi::terrain
 	// zipper bands at tile edges keep theirs. 0 = the fixed diagonal (A/B).
 	int gg_detail_adaptive_diagonal = 1;
 	std::atomic<uint32_t> gg_detail_flipped_quads{ 0 }; // interior quads the last build to finish flipped
+	// GGMAX 3.185: FLAT TILES USE FEWER TRIANGLES. A tile (400 x 400 units) whose ground stays within this many world units of a coarser
+	// grid draws its INSIDE on that grid (80, 40 or 16 units instead of 8); its edges keep their spacing, so neighbouring tiles and
+	// chunks still meet vertex to vertex. 0.25 = 6 mm. 0 = off. The near detail of a typical level is mostly flat ground at full density:
+	// 0.6 - 1.0 ms of GPU on a RX 6500 XT. Harness SET_TERRAINFLAT.
+	float gg_detail_flat_eps = 0.25f;
+	std::atomic<uint32_t> gg_detail_flat_tiles{ 0 }; // tiles the last build to finish simplified
 	uint32_t gg_detail_count = 0;       // chunks drawing a detail mesh this frame
 	uint32_t gg_detail_builds = 0;      // detail meshes swapped in since start
 	uint32_t gg_detail_last_built = 0;  // swapped in by the last frame that swapped any
@@ -663,6 +669,7 @@ namespace wi::terrain
 		int tmode = 1;                 // round 10t: gg_detail_tangent_from_normal (captured per target)
 		float aak = 0;                 // round 10c: crease anti-aliasing threshold (0 = off; captured per target)
 		int adiag = 1;                 // round 10d: gg_detail_adaptive_diagonal (captured per target)
+		float flat = 0;                // GGMAX 3.185: gg_detail_flat_eps (captured per target)
 	};
 	// a step a tile can use: <= F (never coarser than the chunk grid, which every ring-border edge must match) and a
 	// divisor of the tile size 10*F (so tile corners and edges land on its vertices)
@@ -823,7 +830,7 @@ namespace wi::terrain
 	{
 		uint64_t h = 1469598103934665603ull;
 		auto mix = [&h](uint64_t v) { h ^= v; h *= 1099511628211ull; };
-		mix(uint64_t(e)); mix(uint64_t(L.F)); mix(uint64_t(L.step0)); mix(uint64_t(nmask)); mix(uint64_t(L.nsteps)); mix(uint64_t(L.tmode)); { uint32_t kb; std::memcpy(&kb, &L.aak, 4); mix(uint64_t(kb)); } mix(uint64_t(L.adiag));
+		mix(uint64_t(e)); mix(uint64_t(L.F)); mix(uint64_t(L.step0)); mix(uint64_t(nmask)); mix(uint64_t(L.nsteps)); mix(uint64_t(L.tmode)); { uint32_t kb; std::memcpy(&kb, &L.aak, 4); mix(uint64_t(kb)); } mix(uint64_t(L.adiag)); { uint32_t kb; std::memcpy(&kb, &L.flat, 4); mix(uint64_t(kb)); }
 		const int T = gg_detail_tiles;
 		for (int tz = 0; tz < T; ++tz)
 			for (int tx = 0; tx < T; ++tx)
@@ -923,6 +930,83 @@ namespace wi::terrain
 			}
 		}
 
+		auto P = [&](int i, int j) { return size_t(j + pad) * size_t(NP) + size_t(i + pad); };
+		wi::vector<float> h(size_t(NP) * size_t(NP), 0.0f);
+		wi::vector<uint8_t> sampled; // lattice points 1b has already filled in h
+
+		// 1b. GGMAX 3.185: the spacing of each tile's INSIDE (see gg_detail_flat_eps). Only the inside: the edge spacing stays a pure
+		//     function of distance that the neighbour chunk computes too, so no crack can open when only one side knows it is flat.
+		wi::vector<int> istep(size_t(T) * size_t(T));
+		for (int tz = 0; tz < T; ++tz)
+			for (int tx = 0; tx < T; ++tx)
+				istep[size_t(tz) * size_t(T) + size_t(tx)] = TSt(tx, tz);
+		uint32_t flat_tiles = 0;
+		if (L.flat > 0.0f)
+		{
+			sampled.resize(h.size(), 0);
+			for (int tz = 0; tz < T; ++tz)
+			{
+				for (int tx = 0; tx < T; ++tx)
+				{
+					const int s = TSt(tx, tz);
+					if (s >= F)
+						continue; // the chunk grid already
+					if (job.cancelled.load())
+						return;
+					const int bx = tx * TS, bz = tz * TS;
+					{
+						std::shared_lock<std::shared_mutex> gg_fl(gg_DetailHeightLock()); // see step 3
+						for (int j = 0; j <= TS; j += s)
+						{
+							for (int i = 0; i <= TS; i += s)
+							{
+								const size_t k = P(bx + i, bz + j);
+								if (sampled[k])
+									continue;
+								float height = 0;
+								const XMFLOAT2 world_pos = XMFLOAT2(in.position.x + lc(bx + i), in.position.z + lc(bz + j));
+								for (auto& modifier : in.modifiers)
+									modifier->Apply(world_pos, height);
+								h[k] = lerp(in.bottomLevel, in.topLevel, height); // EXACTLY step 3's expression
+								sampled[k] = 1;
+							}
+						}
+					}
+					static const int coarser[] = { 10, 5, 2 };
+					for (int q : coarser)
+					{
+						if (q <= s || q % s != 0 || TS % q != 0 || TS / q < 4)
+							continue;
+						bool flat = true;
+						for (int j = 0; j <= TS && flat; j += s)
+						{
+							const int cj = std::min(j / q, TS / q - 1) * q;
+							const float fz = float(j - cj) / float(q);
+							for (int i = 0; i <= TS; i += s)
+							{
+								const int ci = std::min(i / q, TS / q - 1) * q;
+								const float fx = float(i - ci) / float(q);
+								const float a = lerp(h[P(bx + ci, bz + cj)], h[P(bx + ci + q, bz + cj)], fx);
+								const float bb = lerp(h[P(bx + ci, bz + cj + q)], h[P(bx + ci + q, bz + cj + q)], fx);
+								if (std::abs(lerp(a, bb, fz) - h[P(bx + i, bz + j)]) > L.flat)
+								{
+									flat = false;
+									break;
+								}
+							}
+						}
+						if (flat)
+						{
+							istep[size_t(tz) * size_t(T) + size_t(tx)] = q;
+							flat_tiles++;
+							break;
+						}
+					}
+				}
+			}
+		}
+		gg_detail_flat_tiles.store(flat_tiles);
+
 		// 2. topology: one vertex per lattice point used, triangles wound like the chunk's (TL LL LR: +cross in x,z).
 		//    Each emitter knows its triangles' natural winding (interior / -z / +x bands +, +z / -x bands -: mirrored
 		//    mappings); a triangle that disagrees would be a fold, and is counted (job.unexpected, harness).
@@ -956,8 +1040,9 @@ namespace wi::terrain
 		{
 			for (int tx = 0; tx < T; ++tx)
 			{
-				const int s = TSt(tx, tz);
-				const int n = TS / s;               // cells a side at this tile's spacing (>= 10)
+				const int se = TSt(tx, tz);         // the spacing its edges follow
+				const int s = istep[size_t(tz) * size_t(T) + size_t(tx)]; // and its inside (GGMAX 3.185: coarser when flat)
+				const int n = TS / s;               // cells a side at this tile's spacing (>= 5)
 				const int bx = tx * TS, bz = tz * TS; // tile origin (lattice)
 				mesh.gg_tiles.emplace_back().indexOffset = (uint32_t)idx.size(); // GGMAX 3.180
 				// interior quads (the chunk's quad shape and diagonal)
@@ -989,10 +1074,10 @@ namespace wi::terrain
 						else { tri(O[io], I[ii + 1], I[ii], expect); ++ii; }
 					}
 				};
-				band(std::max(s, TSt(tx, tz - 1)), 1, [&](int u, int d) { return XMINT2(bx + u, bz + d); });       // -z edge
-				band(std::max(s, TSt(tx, tz + 1)), -1, [&](int u, int d) { return XMINT2(bx + u, bz + TS - d); }); // +z edge
-				band(std::max(s, TSt(tx - 1, tz)), -1, [&](int u, int d) { return XMINT2(bx + d, bz + u); });      // -x edge
-				band(std::max(s, TSt(tx + 1, tz)), 1, [&](int u, int d) { return XMINT2(bx + TS - d, bz + u); });  // +x edge
+				band(std::max(se, TSt(tx, tz - 1)), 1, [&](int u, int d) { return XMINT2(bx + u, bz + d); });       // -z edge
+				band(std::max(se, TSt(tx, tz + 1)), -1, [&](int u, int d) { return XMINT2(bx + u, bz + TS - d); }); // +z edge
+				band(std::max(se, TSt(tx - 1, tz)), -1, [&](int u, int d) { return XMINT2(bx + d, bz + u); });      // -x edge
+				band(std::max(se, TSt(tx + 1, tz)), 1, [&](int u, int d) { return XMINT2(bx + TS - d, bz + u); });  // +x edge
 			}
 		}
 		const size_t vc = vlat.size();
@@ -1002,8 +1087,6 @@ namespace wi::terrain
 		// 3. heights: every vertex and its four normal neighbours, sampled exactly with the chunk generator's own
 		//    expression (lerp(bottomLevel, topLevel, height)), so shared border vertices are bit-identical
 		wi::vector<uint8_t> need(size_t(NP) * size_t(NP), 0);
-		wi::vector<float> h(size_t(NP) * size_t(NP), 0.0f);
-		auto P = [&](int i, int j) { return size_t(j + pad) * size_t(NP) + size_t(i + pad); };
 		for (const XMINT2& p : vlat)
 		{
 			need[P(p.x, p.y)] = 1;
@@ -1046,7 +1129,7 @@ namespace wi::terrain
 			for (int pi = 0; pi < NP; ++pi)
 			{
 				const size_t k = size_t(pj) * size_t(NP) + size_t(pi);
-				if (need[k] == 0)
+				if (need[k] == 0 || (!sampled.empty() && sampled[k] != 0))
 					continue;
 				float height = 0;
 				const XMFLOAT2 world_pos = XMFLOAT2(in.position.x + lc(pi - pad), in.position.z + lz);
@@ -1284,6 +1367,7 @@ namespace wi::terrain
 		L.tmode = gg_detail_tangent_from_normal != 0 ? 1 : 0;                              // round 10t
 		L.aak = (gg_detail_crease_aa != 0 && gg_detail_crease_k > 0.0f) ? gg_detail_crease_k : 0.0f; // round 10c
 		L.adiag = gg_detail_adaptive_diagonal != 0 ? 1 : 0;                                    // round 10d
+		L.flat = std::max(0.0f, gg_detail_flat_eps);                                           // GGMAX 3.185
 		L.dist0 = std::max(0.0f, gg_detail_lod_dist0);
 		L.dist1 = std::max(L.dist0, gg_detail_lod_dist1);
 		if (!on || !gg_detail_have_centre || (retarget && (std::abs(camera.Eye.x - gg_detail_L.cx) > hyst || std::abs(camera.Eye.z - gg_detail_L.cz) > hyst)))
@@ -1775,6 +1859,7 @@ namespace wi::terrain
 		L.tmode = gg_detail_tangent_from_normal != 0 ? 1 : 0;                              // round 10t
 		L.aak = (gg_detail_crease_aa != 0 && gg_detail_crease_k > 0.0f) ? gg_detail_crease_k : 0.0f; // round 10c
 		L.adiag = gg_detail_adaptive_diagonal != 0 ? 1 : 0;                                    // round 10d
+		L.flat = std::max(0.0f, gg_detail_flat_eps);                                           // GGMAX 3.185
 		L.dist0 = std::max(0.0f, gg_detail_lod_dist0);
 		L.dist1 = std::max(L.dist0, gg_detail_lod_dist1);
 		if (!r->on || !r->have_centre || (retarget && (std::abs(eye.x - r->L.cx) > hyst || std::abs(eye.z - r->L.cz) > hyst)))

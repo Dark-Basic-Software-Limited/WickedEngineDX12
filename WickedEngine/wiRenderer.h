@@ -52,6 +52,8 @@ namespace wi::renderer
 	extern bool gg_depth_prepass; // GGMAX 3.185: the main prepass draws depth only, texture_depth comes from the depth buffer
 	extern bool gg_wetmap_cull_objects; // GGMAX 3.185
 	extern bool gg_delta_upload; // GGMAX 3.185
+	extern bool gg_skip_output_clears; // GGMAX 3.185
+	extern bool gg_gui_background_blur; // GGMAX 3.185
 	extern std::atomic<uint64_t> gg_dbg_delta_bytes, gg_dbg_delta_total;
 	extern int gg_super_quick_objects;
 	// GGMAX 3.89: Water Reflection Size. Width in pixels of the planar reflection render

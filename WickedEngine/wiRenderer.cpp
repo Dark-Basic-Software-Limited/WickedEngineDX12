@@ -1660,6 +1660,10 @@ bool LoadShader(
 
 void LoadShaders()
 {
+	// GGMAX 3.185: GameGuru changes the working folder when it opens a level. A shader still compiling then was saved to Files/shaders, and
+	// compiled again at every start
+	wi::helper::MakePathAbsolute(SHADERPATH);
+
 	wi::jobsystem::Wait(raytracing_ctx);
 	raytracing_ctx.priority = wi::jobsystem::Priority::Low;
 

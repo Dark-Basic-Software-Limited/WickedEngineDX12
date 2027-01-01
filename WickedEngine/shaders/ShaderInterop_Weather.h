@@ -365,6 +365,11 @@ struct alignas(16) ShaderOcean
 
 	float4 underwater_color;	// GG delta 1.23: colour the submerged view fogs toward + the waterline transition band, DECOUPLED from the surface water_color.rgb. Only used when underwater_fog_density > 0. rgb used, a spare.
 
+	float gg_wave_top;	// GGMAX 3.185: no wave can reach above this height, a surface higher than it is not under water
+	float gg_ocean_pad0;
+	float gg_ocean_pad1;
+	float gg_ocean_pad2;
+
 	bool IsValid() { return texture_displacementmap >= 0; }
 };
 

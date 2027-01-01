@@ -9100,7 +9100,7 @@ void UpdateRenderDataAsync(
 		wi::profiler::EndRange(range);
 	}
 
-	if (vis.scene->textureStreamingFeedbackBuffer.IsValid())
+	if (vis.scene->textureStreamingFeedbackBuffer.IsValid() && vis.scene->gg_feedback_write) // GGMAX 3.185: else last time's requests stand
 	{
 		device->ClearUAV(&vis.scene->textureStreamingFeedbackBuffer, 0, cmd);
 	}

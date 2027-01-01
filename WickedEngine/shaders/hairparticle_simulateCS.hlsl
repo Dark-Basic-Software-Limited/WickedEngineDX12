@@ -114,7 +114,10 @@ void main(uint3 DTid : SV_DispatchThreadID, uint3 Gid : SV_GroupID, uint groupIn
 	half3 binormal = cross(target, tangent);
 	half strand_length = attribute_at_bary(length0, length1, length2, bary);
 	
-	const uint currentFrame = uint(noise_gradient_3D(position * xHairUniformity) * 1000) % xHairAtlasRectCount;
+	uint currentFrame = 0;
+	[branch]
+	if (xHairAtlasRectCount > 1) // GGMAX 3.185: one picture needs no noise
+		currentFrame = uint(noise_gradient_3D(position * xHairUniformity) * 1000) % xHairAtlasRectCount;
 	const HairParticleAtlasRect atlas_rect = xHairAtlasRects[currentFrame];
 	
 	// Transform particle by the emitter object matrix:
@@ -325,7 +328,10 @@ void main(uint3 DTid : SV_DispatchThreadID, uint3 Gid : SV_GroupID, uint groupIn
 	sphere.center = base;
 	sphere.radius = gg_length; // GGMAX 1.74: cull radius must follow the strand's own type length
 	//draw_sphere(sphere.center, sphere.radius);
-	const bool visible = !distance_culled && !gg_lod_dropped && GetCamera().frustum.intersects(sphere);
+	// GGMAX 3.185: a strand of length 0 (ground with no grass painted on it, too steep, outside the height range) was simulated, indexed and
+	// drawn as zero-area quads. Nothing of it can show.
+	const bool gg_no_blade = strand_length <= 0;
+	const bool visible = !gg_no_blade && !distance_culled && !gg_lod_dropped && GetCamera().frustum.intersects(sphere);
 		
 	// Optimization: reduce to 1 atomic operation per wave
 	const uint waveAppendCount = WaveActiveCountBits(visible);

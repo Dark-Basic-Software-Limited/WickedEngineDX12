@@ -3026,7 +3026,11 @@ namespace wi
 			device->RenderPassEnd(cmd);
 		}
 
-		wi::renderer::Postprocess_Downsample4x(rtMain, rtSceneCopy, cmd);
+		// GGMAX 3.185: this copy is what SSR and SSGI read in the NEXT frame. Refraction (ocean, transparents) makes its own before use.
+		if (getSSREnabled() || getSSGIEnabled() || !wi::renderer::gg_skip_output_clears)
+		{
+			wi::renderer::Postprocess_Downsample4x(rtMain, rtSceneCopy, cmd);
+		}
 	}
 	void RenderPath3D::RenderPostprocessChain(CommandList cmd) const
 	{
@@ -3043,10 +3047,13 @@ namespace wi
 		{
 			GPUBarrier barriers[] = {
 				GPUBarrier::Aliasing(&rtPrimitiveID, &rtPostprocess),
-				GPUBarrier::Image(&rtPostprocess, rtPostprocess.desc.layout, ResourceState::UNORDERED_ACCESS),
+				GPUBarrier::Image(&rtPostprocess, wi::renderer::gg_skip_output_clears ? ResourceState::UNDEFINED : rtPostprocess.desc.layout, ResourceState::UNORDERED_ACCESS),
 			};
 			device->Barrier(barriers, arraysize(barriers), cmd);
-			device->ClearUAV(&rtPostprocess, 0, cmd);
+			// GGMAX 3.185: from UNDEFINED the barrier discards the old contents, which is all an aliased texture needs: the first pass below
+			// writes every texel
+			if (!wi::renderer::gg_skip_output_clears)
+				device->ClearUAV(&rtPostprocess, 0, cmd);
 			device->Barrier(GPUBarrier::Image(&rtPostprocess, ResourceState::UNORDERED_ACCESS, rtPostprocess.desc.layout), cmd);
 		}
 

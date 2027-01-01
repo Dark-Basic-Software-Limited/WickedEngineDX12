@@ -162,6 +162,7 @@ namespace wi::scene
 	bool gg_occlusion_sc_invert_test = false;          // GGMAX BR-0056: harness predicate control only
 
 	bool gg_ocean_wets_surfaces = true; // GGMAX 3.185
+	uint32_t gg_texture_feedback_interval = 4; // GGMAX 3.185
 	void Scene::Update(float dt)
 	{
 		GraphicsDevice* device = wi::graphics::GetDevice();
@@ -320,8 +321,11 @@ namespace wi::scene
 		else
 			materialArrayMapped = (ShaderMaterial*)materialUploadBuffer[cpu_gpu_mapped_resource_index].mapped_data;
 
+		gg_feedback_write = (gg_feedback_frame++ % std::max(1u, gg_texture_feedback_interval)) == 0; // GGMAX 3.185
 		if (textureStreamingFeedbackBuffer.desc.size < materialArraySize * sizeof(uint32_t))
 		{
+			gg_feedback_write = true; // a new buffer holds nothing yet
+			gg_feedback_frame = 1;
 			GPUBufferDesc desc;
 			desc.stride = sizeof(uint32_t);
 			desc.size = desc.stride * materialArraySize * 2; // *2 to grow fast
@@ -1101,7 +1105,7 @@ namespace wi::scene
 		//
 		// The per-pixel cost this was avoiding (a WaveActiveBitOr plus an InterlockedOr per covered
 		// pixel) is real but small, and it is measured in the 3.35c ladder rather than assumed.
-		shaderscene.texturestreamingbuffer = device->GetDescriptorIndex(&textureStreamingFeedbackBuffer, SubresourceType::UAV);
+		shaderscene.texturestreamingbuffer = gg_feedback_write ? device->GetDescriptorIndex(&textureStreamingFeedbackBuffer, SubresourceType::UAV) : -1;
 		if (weather.skyMap.IsValid())
 		{
 			// GGMAX BR-0026: DX11 parity for the skybox gamma. DX11 gamma-decoded a static sky only
@@ -1197,6 +1201,7 @@ namespace wi::scene
 		shaderscene.weather.ocean.extinction_color = XMFLOAT4(1 - weather.oceanParameters.extinctionColor.x, 1 - weather.oceanParameters.extinctionColor.y, 1 - weather.oceanParameters.extinctionColor.z, 1);
 		shaderscene.weather.ocean.water_height = weather.oceanParameters.waterHeight;
 		shaderscene.weather.ocean.patch_size_rcp = 1.0f / weather.oceanParameters.patch_length;
+		shaderscene.weather.ocean.gg_wave_top = weather.oceanParameters.waterHeight + (ocean.gg_height_bound > 0 ? ocean.gg_height_bound : 1e30f); // GGMAX 3.185
 		shaderscene.weather.ocean.caustic_scale = weather.oceanParameters.caustic_scale;
 		shaderscene.weather.ocean.underwater_fog_density = weather.oceanParameters.underwater_fog_density;
 		shaderscene.weather.ocean.underwater_color = weather.oceanParameters.underwater_color;

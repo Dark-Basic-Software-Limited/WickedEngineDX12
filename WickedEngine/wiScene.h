@@ -124,6 +124,8 @@ namespace wi::scene
 	unsigned int GG_GetHairKills(const void** out_ret, unsigned int* out_entity, unsigned int* out_parent,
 		unsigned int* out_reason, unsigned int* out_clearcount, unsigned int max_out);
 
+	// GGMAX 3.185: the object shader writes its texture streaming requests every Nth frame; the buffer keeps them in between. 1 = every frame
+	extern uint32_t gg_texture_feedback_interval;
 	extern bool gg_ocean_wets_surfaces; // GGMAX 3.185: false = only rain makes wetmaps (GameGuru's Wet Surfaces tick box)
 	struct Scene
 	{
@@ -292,6 +294,8 @@ namespace wi::scene
 		wi::graphics::GPUBuffer textureStreamingFeedbackBuffer;
 		wi::graphics::GPUBuffer textureStreamingFeedbackBuffer_readback[wi::graphics::GraphicsDevice::GetBufferCount()];
 		const uint32_t* textureStreamingFeedbackMapped = nullptr;
+		uint32_t gg_feedback_frame = 0;			// GGMAX 3.185
+		bool gg_feedback_write = true;			// this frame clears the buffer and writes new requests
 
 		// Meshlets:
 		wi::graphics::GPUBuffer meshletBuffer;

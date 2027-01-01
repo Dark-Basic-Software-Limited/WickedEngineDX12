@@ -197,7 +197,8 @@ inline void light_directional(in ShaderEntity light, in Surface surface, inout L
 #ifndef WATER
 	// On non-water surfaces there can be procedural caustic if it's under ocean:
 	const ShaderOcean ocean = GetWeather().ocean;
-	if (ocean.texture_displacementmap >= 0)
+	[branch]
+	if (ocean.texture_displacementmap >= 0 && surface.P.y < ocean.gg_wave_top) // GGMAX 3.185: the wave lookup only where a wave can be
 	{
 		Texture2D displacementmap = bindless_textures[descriptor_index(ocean.texture_displacementmap)];
 		float2 ocean_uv = surface.P.xz * ocean.patch_size_rcp;

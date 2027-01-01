@@ -336,6 +336,42 @@ inline half3 gg_shadow_feathered_atlas(in float z, in float2 shadow_uv, in float
 	const int samplenum = camera_distance < 0 ? 8 : (8 - (int)min(camera_distance * 0.003f, 7.0f)); // sun: 8 near .. 1 far (DX11 formula)
 
 	float occlusion = 0;
+
+	// GGMAX 3.185: 5 to 8 of the taps below read 20 to 32 texels that are only 16 different ones (a 4 x 4 block). Read the block with 4 gathers
+	// and work out the same sum: all nine taps of a 3 x 3 kernel weigh the block with (1-fx, 1, 1, fx) x (1-fy, 1, 1, fy), less the taps
+	// gg_feather_taps does not have. Not where a tap would be clamped to the edge of the map, those pixels keep the loop.
+	const float2 gg_texel = GetFrame().shadow_atlas_resolution_rcp.xy;
+	[branch]
+	if (samplenum >= 5 && all(shadow_uv - gg_texel >= uv_clamping.xy) && all(shadow_uv + gg_texel <= uv_clamping.zw))
+	{
+		// gather order: x = (0,1), y = (1,1), z = (1,0), w = (0,0); first letter = left / right, second = top / bottom pair of the block
+		const float4 dLT = texture_shadowatlas_f.GatherRed(sampler_point_clamp, mad(float2(-1, -1), gg_texel, shadow_uv));
+		const float4 dRT = texture_shadowatlas_f.GatherRed(sampler_point_clamp, mad(float2( 1, -1), gg_texel, shadow_uv));
+		const float4 dLB = texture_shadowatlas_f.GatherRed(sampler_point_clamp, mad(float2(-1,  1), gg_texel, shadow_uv));
+		const float4 dRB = texture_shadowatlas_f.GatherRed(sampler_point_clamp, mad(float2( 1,  1), gg_texel, shadow_uv));
+		const float4 oLT = saturate((dLT - z) * scaleFactor);
+		const float4 oRT = saturate((dRT - z) * scaleFactor);
+		const float4 oLB = saturate((dLB - z) * scaleFactor);
+		const float4 oRB = saturate((dRB - z) * scaleFactor);
+		// the block by rows, columns -1, 0, 1, 2
+		const float4 r0 = float4(oLT.w, oLT.z, oRT.w, oRT.z);
+		const float4 r1 = float4(oLT.x, oLT.y, oRT.x, oRT.y);
+		const float4 r2 = float4(oLB.w, oLB.z, oRB.w, oRB.z);
+		const float4 r3 = float4(oLB.x, oLB.y, oRB.x, oRB.y);
+		const float fx = interp.y + interp.w; // the right hand texels' share
+		const float fy = interp.z + interp.w; // the bottom texels' share
+		const float4 wx = float4(1 - fx, 1, 1, fx);
+		occlusion = dot(r0, wx) * (1 - fy) + dot(r1, wx) + dot(r2, wx) + dot(r3, wx) * fy;
+		occlusion -= dot(float4(r2.yz, r3.yz), interp);			// ( 0,  1)
+		if (samplenum < 8)
+			occlusion -= dot(float4(r0.yz, r1.yz), interp);		// ( 0, -1)
+		if (samplenum < 7)
+			occlusion -= dot(float4(r1.xy, r2.xy), interp);		// (-1,  0)
+		if (samplenum < 6)
+			occlusion -= dot(float4(r1.zw, r2.zw), interp);		// ( 1,  0)
+		occlusion = max(0, occlusion);
+	}
+	else
 	[loop]
 	for (int i = 0; i < samplenum; ++i)
 	{

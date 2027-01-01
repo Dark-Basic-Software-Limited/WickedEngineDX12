@@ -6141,6 +6141,11 @@ void UpdateVisibility(Visibility& vis)
 							// camera is inside the instance, mark it as visible in this frame:
 							occlusion_result.occlusionHistory |= 1;
 						}
+						else if (!occluded && occlusion_result.gg_seen >= 2 && wi::scene::gg_occlusion_query_interval > 1
+							&& (args.jobIndex + device->GetFrameCount()) % wi::scene::gg_occlusion_query_interval != 0)
+						{
+							occlusion_result.gg_query_skipped[vis.scene->queryheap_idx] = true; // GGMAX 3.185: not its turn, stays visible
+						}
 						else
 						{
 							occlusion_result.occlusionQueries[vis.scene->queryheap_idx] = vis.scene->queryAllocator.fetch_add(1); // allocate new occlusion query from heap

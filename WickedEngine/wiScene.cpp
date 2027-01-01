@@ -163,6 +163,7 @@ namespace wi::scene
 
 	bool gg_ocean_wets_surfaces = true; // GGMAX 3.185
 	uint32_t gg_texture_feedback_interval = 4; // GGMAX 3.185
+	uint32_t gg_occlusion_query_interval = 4; // GGMAX 3.185
 	void Scene::Update(float dt)
 	{
 		GraphicsDevice* device = wi::graphics::GetDevice();
@@ -5844,19 +5845,26 @@ namespace wi::scene
 					if (visible)
 					{
 						occlusion_result.occlusionHistory |= 1; // visible
+						if (occlusion_result.gg_seen < 255) occlusion_result.gg_seen++; // GGMAX 3.185
 						if (gg_occlusion_instrument && occlusion_result.gg_culled_at_query[queryheap_idx])
 						{
 							gg_occlusion_pops.fetch_add(1, std::memory_order_relaxed); // GGMAX BR-0046 instrument
 						}
 					}
+					else
+					{
+						occlusion_result.gg_seen = 0; // GGMAX 3.185
+					}
 				}
 				else
 				{
 					occlusion_result.occlusionHistory |= 1; // visible
+					if (!occlusion_result.gg_query_skipped[queryheap_idx]) occlusion_result.gg_seen = 0; // GGMAX 3.185: was out of view
 				}
 			}
 			occlusion_result.occlusionQueries[queryheap_idx] = -1; // invalidate query
 			occlusion_result.gg_culled_at_query[queryheap_idx] = false; // GGMAX BR-0046 instrument
+			occlusion_result.gg_query_skipped[queryheap_idx] = false; // GGMAX 3.185
 
 			const LayerComponent* layer = layers.GetComponent(entity);
 			uint32_t layerMask;

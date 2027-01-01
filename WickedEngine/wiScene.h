@@ -124,6 +124,7 @@ namespace wi::scene
 	unsigned int GG_GetHairKills(const void** out_ret, unsigned int* out_entity, unsigned int* out_parent,
 		unsigned int* out_reason, unsigned int* out_clearcount, unsigned int max_out);
 
+	extern uint32_t gg_occlusion_query_interval; // GGMAX 3.185: see OcclusionResult::gg_seen, 1 = a query every frame
 	// GGMAX 3.185: the object shader writes its texture streaming requests every Nth frame; the buffer keeps them in between. 1 = every frame
 	extern uint32_t gg_texture_feedback_interval;
 	extern bool gg_ocean_wets_surfaces; // GGMAX 3.185: false = only rain makes wetmaps (GameGuru's Wet Surfaces tick box)
@@ -325,6 +326,11 @@ namespace wi::scene
 			uint32_t occlusionHistory = ~0u;
 			// GGMAX BR-0046 instrument: was the object culled in the frame this query slot was issued?
 			bool gg_culled_at_query[wi::graphics::GraphicsDevice::GetBufferCount()] = {};
+			// GGMAX 3.185: an object whose last queries all came back visible is asked again every gg_occlusion_query_interval-th
+			// frame; in between it counts as visible (no query = visible, as ever). One hidden result, or a frame outside the
+			// view, brings back a query every frame, so hiding takes only the few frames until its turn longer.
+			uint8_t gg_seen = 0;	// visible results in a row
+			bool gg_query_skipped[wi::graphics::GraphicsDevice::GetBufferCount()] = {};
 
 			bool IsOccluded() const
 			{

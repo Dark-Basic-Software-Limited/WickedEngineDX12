@@ -6689,14 +6689,22 @@ void UpdateVisibility(Visibility& vis)
 					// around a level; (b) the packer must want at most HALF the current atlas in a dimension,
 					// so a marginal difference is ignored. If a shrink lands too small because it fired during
 					// the load, the ordinary grow path corrects it on the next frame.
+					// GGMAX 3.185: the height the rects really take, in steps of 512. The packer doubles its height until they fit, so the sun's
+					// 2048 lines and one strip of 128 for the lamps made an atlas of 4096 lines (162 MB for 86 MB of maps in Aztec Game Kit).
+					int gg_needHeight = 0;
+					for (auto& rr : vis.shadow_packer.rects)
+					{
+						if (rr.was_packed) gg_needHeight = std::max(gg_needHeight, int(rr.y + rr.h));
+					}
+					gg_needHeight = std::min(vis.shadow_packer.height, (gg_needHeight + 511) & ~511);
 					const bool gg_atlasGrow = (int)shadowMapAtlas.desc.width < vis.shadow_packer.width
-						|| (int)shadowMapAtlas.desc.height < vis.shadow_packer.height;
+						|| (int)shadowMapAtlas.desc.height < gg_needHeight;
 					// GGMAX 3.69: qualifying is not enough - it has to keep qualifying. During a level load
 					// only the sun is visible for a few frames, which qualifies trivially and would spend the
 					// one-shot arm on a size the level is about to outgrow.
 					const bool gg_shrinkWanted = !gg_atlasGrow && gg_shadowAtlasShrinkArmed
 						&& ((int)shadowMapAtlas.desc.width >= vis.shadow_packer.width * 2
-							|| (int)shadowMapAtlas.desc.height >= vis.shadow_packer.height * 2);
+							|| (int)shadowMapAtlas.desc.height >= gg_needHeight * 2);
 					if (gg_shrinkWanted) gg_shadowAtlasShrinkStreak++; else gg_shadowAtlasShrinkStreak = 0;
 					const bool gg_atlasShrink = gg_shrinkWanted && gg_shadowAtlasShrinkStreak >= GG_SHADOW_SHRINK_SETTLE;
 					// Report the first evaluation after arming and then every ~1500 frames, up to 8 times: the
@@ -6747,7 +6755,7 @@ void UpdateVisibility(Visibility& vis)
 						}
 						TextureDesc desc;
 						desc.width = uint32_t(vis.shadow_packer.width);
-						desc.height = uint32_t(vis.shadow_packer.height);
+						desc.height = std::max(uint32_t(gg_needHeight), shadowMapAtlas.IsValid() && gg_atlasGrow && (int)shadowMapAtlas.desc.width == vis.shadow_packer.width ? shadowMapAtlas.desc.height : 0u); // GGMAX 3.185
 						desc.format = format_depthbuffer_shadowmap;
 						desc.bind_flags = BindFlag::DEPTH_STENCIL | BindFlag::SHADER_RESOURCE;
 						desc.layout = ResourceState::SHADER_RESOURCE;

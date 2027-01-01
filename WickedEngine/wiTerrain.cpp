@@ -3863,7 +3863,10 @@ namespace wi::terrain
 				// halves it to 384 MB and still leaves ~1.8x headroom over the measured peak.
 				// Takes effect on the next atlas creation, i.e. reload the level.
 				const uint32_t physical_width = 16384u;
-				const uint32_t physical_height = gg_svt_atlas_height;
+				// GGMAX 3.185: one step less (2356 tiles against the 1971 a flight over Z Island asks for at most) on a card whose memory budget is under
+				// 3.5 GB: 80 MB less, where levels are over the budget and then run slow by chance. Only the default height, not a set one.
+				const auto gg_memory = device->GetMemoryUsage();
+				const uint32_t physical_height = (gg_svt_atlas_height == 12288u && gg_memory.budget > 0 && gg_memory.budget < 3500ull * 1024ull * 1024ull) ? 10240u : gg_svt_atlas_height;
 				GPUBufferDesc tile_pool_desc;
 
 				for (uint32_t map_type = 0; map_type < arraysize(atlas.maps); ++map_type)
